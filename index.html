@@ -4288,6 +4288,26 @@ function buildLessonPrompt(lang, settings) {
     prompt += `WORDS THE STUDENT STRUGGLES WITH (weave these in naturally — do NOT announce you're reviewing): ${forgotWords}\n\n`;
   }
 
+  // Error cards — the learner's OWN mistakes. This is what closes the loop: a
+  // freshly minted error card has lapses:0 and low stability (~3.17), so it matches
+  // NEITHER the struggled (lapses>0) nor mastered (stability>10) filters — without
+  // this branch a session's mistakes reach the review DECK but never the next
+  // CONVERSATION. Bound it: recent (last 7 days) OR due now, newest first, capped.
+  const errToday = new Date().toISOString().slice(0, 10);
+  const errRecentCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const errorMistakes = srsCards
+    .filter(c => c.lang === lang && c.source === 'error')
+    .filter(c => (c.due && c.due <= errToday) || ((Date.parse(c.created) || 0) >= errRecentCutoff))
+    .sort((a, b) => (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0))
+    .slice(0, 8)
+    .map(c => c.said
+      ? `"${c.correct}" (they said "${c.said}"${c.why ? ` — ${c.why}` : ''})`
+      : `"${c.correct}"`)
+    .join('; ');
+  if (errorMistakes) {
+    prompt += `MISTAKES TO RE-TEST (the student recently got these wrong — naturally create openings for them to PRODUCE the correct form again; if they slip, correct gently, and if they nail it, acknowledge it; do NOT announce you're testing): ${errorMistakes}\n\n`;
+  }
+
   // Mastered words
   const masteredWords = srsCards
     .filter(c => c.lang === lang && c.stability > 10 && c.lapses === 0)
