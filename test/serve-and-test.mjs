@@ -975,8 +975,8 @@ async function main() {
       }
       return { overflow, violators };
     };
-    async function mobileScreen(prep, { seed = true } = {}) {
-      const context = await browser.newContext({ viewport: MOBILE });
+    async function mobileScreen(prep, { seed = true, viewport = MOBILE } = {}) {
+      const context = await browser.newContext({ viewport });
       if (seed) await context.addInitScript(seedMobileHome);
       const page = await context.newPage();
       const cons = [], perr = [];
@@ -1011,6 +1011,54 @@ async function main() {
       await test(`mobile ${name}: all visible tap targets ≥44px`, async () => {
         const r = await mobileScreen(prep, opts);
         assert(r.violators.length === 0, `sub-44px tap targets: ${r.violators.join(', ')}`);
+      });
+    }
+
+    // Readability: the small in-session labels the lanes bumped must render ≥12px at
+    // 390px (.sender 11→12 alpha, #modeSwitchLabel 10→12 alpha inside @media ≤600).
+    await test('mobile readability: key session labels render ≥12px font', async () => {
+      const ctx = await browser.newContext({ viewport: MOBILE });
+      await ctx.addInitScript(seedMobileHome);
+      const page = await ctx.newPage();
+      await page.goto(BASE(port), { waitUntil: 'load' });
+      await page.waitForTimeout(700);
+      const sizes = await page.evaluate(() => {
+        document.getElementById('setupScreen').style.display = 'none';
+        document.getElementById('sessionScreen').classList.add('active');
+        window.addTranscript('user', 'hola, ¿qué tal?', 'George');     // creates a .msg .sender
+        const px = sel => { const el = document.querySelector(sel); return el ? parseFloat(getComputedStyle(el).fontSize) : null; };
+        return { sender: px('.msg .sender'), modeLabel: px('#modeSwitchLabel') };
+      });
+      await ctx.close();
+      assert(sizes.sender !== null && sizes.sender >= 12, `.sender renders ${sizes.sender}px (<12)`);
+      assert(sizes.modeLabel !== null && sizes.modeLabel >= 12, `#modeSwitchLabel renders ${sizes.modeLabel}px (<12)`);
+    });
+
+    // Safe-area: the headless gate is BLIND to env() (=0, no notch), so guard the iOS
+    // home-indicator fix at SOURCE level — the bottom action bars must pad for the inset.
+    // (alpha: the mobile .controls shorthand padding was clobbering the @supports inset;
+    //  delta: .review-actions debrief bar.) Catches a flat-padding regression.
+    await test('mobile safe-area: bottom bars respect env(safe-area-inset-bottom) (source guard)', () => {
+      const src = readFileSync(resolve(REPO, 'index.html'), 'utf8');
+      assert(/padding:\s*14px\s+12px\s+calc\(\s*14px\s*\+\s*env\(safe-area-inset-bottom/.test(src),
+        'mobile .controls padding no longer folds in env(safe-area-inset-bottom) — mic/end can sit under the home indicator');
+      assert(/\.review-actions[\s\S]{0,600}env\(safe-area-inset-bottom/.test(src),
+        '.review-actions (debrief bar) lost its safe-area padding');
+      assert((src.match(/env\(safe-area-inset-bottom/g) || []).length >= 4,
+        'safe-area insets thinned out across the bottom bars');
+    });
+
+    // Landscape (844×390): orientation flip must not introduce overflow or shrink the
+    // session controls (alpha: base .end/.cheat-btn 42→44, side insets on .transcript/.controls).
+    for (const [name, prep] of [
+      ['live session', `document.querySelectorAll('.onboard-screen,.review-screen,#setupScreen,#progressScreen,#reviewCardsScreen').forEach(e=>e.classList&&e.classList.remove('active'));document.getElementById('setupScreen').style.display='none';document.getElementById('sessionScreen').classList.add('active');`],
+      ['home (setup)', null],
+    ]) {
+      await test(`landscape ${name} (844×390): no overflow, tap targets ≥44px, 0 errors`, async () => {
+        const r = await mobileScreen(prep, { viewport: { width: 844, height: 390 } });
+        assert(r.overflow <= 1, `landscape horizontal overflow: ${r.overflow}px`);
+        assert(r.cons.length === 0 && r.perr.length === 0, `landscape errors: ${JSON.stringify(r.cons)} ${JSON.stringify(r.perr)}`);
+        assert(r.violators.length === 0, `landscape sub-44px tap targets: ${r.violators.join(', ')}`);
       });
     }
 
