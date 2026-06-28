@@ -1202,6 +1202,96 @@ async function main() {
     }
 
     // ════════════════════════════════════════════════════════════════════════
+    // MOTION JANK — generalize the "appears DELAYED then ABRUPT" pop-in class. For
+    // each transition/entry, sample the target's computed opacity/transform EVERY
+    // animation frame for ~700ms after the trigger and assert it actually EASES IN:
+    //   (a) a CSS transition/animation exists on entry (not an instant display toggle)
+    //   (b) its duration is ~120–700ms
+    //   (c) it ANIMATES — intermediate opacity/transform values, not a single 0→1 jump
+    //   (d) no dead-delay >150ms where it stays invisible then snaps in
+    // Catches pop-in, no-easing, and delayed-then-abrupt by machine, not by eye.
+    // RED until delta's global-motion layer lands (screens currently display-toggle;
+    // .just-talk-wrap has a 0.15s-delayed 0.7s fadeUp — the reported jank).
+    group('Motion jank — transitions must ease in (no pop-in / dead-delay)');
+    const durMs = (v) => !v ? 0 : Math.max(0, ...String(v).split(',').map(x => {
+      x = x.trim(); return x.endsWith('ms') ? parseFloat(x) : x.endsWith('s') ? parseFloat(x) * 1000 : 0;
+    }));
+    async function motionProbe({ setup, trigger, selector, win = 700 }) {
+      const context = await browser.newContext({ viewport: MOBILE });
+      await context.addInitScript(seedMobileHome);
+      const page = await context.newPage();
+      await page.goto(BASE(port), { waitUntil: 'load' });
+      await page.waitForTimeout(700);
+      if (setup) { await page.evaluate(setup); await page.waitForTimeout(450); }
+      const data = await page.evaluate(({ trigger, selector, win }) => new Promise(resolve => {
+        const t0 = performance.now();
+        try { (0, eval)(trigger); } catch (e) { resolve({ error: 'trigger threw: ' + (e.message || e) }); return; }
+        const samples = []; let css = null;
+        (function frame() {
+          const now = performance.now() - t0;
+          const el = document.querySelector(selector);
+          const s = { t: now, exists: !!el };
+          if (el) {
+            const cs = getComputedStyle(el);
+            s.opacity = parseFloat(cs.opacity);
+            s.transform = cs.transform;
+            s.visible = cs.display !== 'none' && cs.visibility !== 'hidden';
+            if (!css) css = { td: cs.transitionDuration, tp: cs.transitionProperty, an: cs.animationName, ad: cs.animationDuration, adel: cs.animationDelay, tdel: cs.transitionDelay };
+          }
+          samples.push(s);
+          if (now < win) requestAnimationFrame(frame); else resolve({ samples, css });
+        })();
+      }), { trigger, selector, win });
+      await context.close();
+      return data;
+    }
+    function assertEasedIn(d, name) {
+      assert(!d.error, `${name}: ${d.error}`);
+      const css = d.css || {};
+      const transMs = durMs(css.td), animMs = durMs(css.ad);
+      const hasTransition = transMs > 0 && /opacity|transform|all/.test(css.tp || '');
+      const hasAnim = css.an && css.an !== 'none' && animMs > 0;
+      // (a) something animates on entry
+      assert(hasTransition || hasAnim,
+        `${name}: POP-IN — no opacity/transform transition or animation on entry (instant display toggle)`);
+      // (b) duration in range
+      const dur = hasAnim ? animMs : transMs;
+      assert(dur >= 120 && dur <= 700, `${name}: entry duration ${dur}ms outside ~120–700ms`);
+      // (c) really interpolates (intermediate opacity OR transform actually changes)
+      const vis = d.samples.filter(s => s.exists && s.visible && typeof s.opacity === 'number');
+      const interOpacity = vis.some(s => s.opacity > 0.05 && s.opacity < 0.95);
+      const moves = new Set(vis.map(s => s.transform)).size > 2;
+      assert(interOpacity || moves,
+        `${name}: POP-IN — element jumps to its final state with no intermediate opacity/transform (single-frame appear)`);
+      // (d) no dead-delay before it appears, then snaps
+      const firstVis = vis.find(s => s.opacity > 0.05);
+      const appearT = firstVis ? firstVis.t : Infinity;
+      assert(appearT <= 150,
+        `${name}: DEAD-DELAY — invisible for ${isFinite(appearT) ? Math.round(appearT) + 'ms' : '>' + (d.samples.at(-1)?.t | 0) + 'ms'} then snaps in (delayed-then-abrupt)`);
+    }
+
+    await test('quest→home: "Just Talk Now" eases in (the reported jank)', async () => {
+      assertEasedIn(await motionProbe({ setup: `showProgress();`, trigger: `goHome();`, selector: '#justTalkWrap' }),
+        'Just-Talk-Now (quest→home)');
+    });
+    await test('home→progress (quest): screen eases in, not a display-toggle pop', async () => {
+      assertEasedIn(await motionProbe({ trigger: `showProgress();`, selector: '#progressScreen' }),
+        'Progress screen entry');
+    });
+    await test('review-cards entry eases in', async () => {
+      assertEasedIn(await motionProbe({ trigger: `showSrsReview();`, selector: '#reviewCardsScreen' }),
+        'Review-cards screen entry');
+    });
+    await test('settings modal opens with an eased transition', async () => {
+      assertEasedIn(await motionProbe({ trigger: `openSettings();`, selector: '#settingsModal .modal' }),
+        'Settings modal open');
+    });
+    await test('home→ready screen eases in', async () => {
+      assertEasedIn(await motionProbe({ trigger: `window.selectLang({dataset:{lang:'spanish'}});`, selector: '#readyScreen' }),
+        'Ready screen entry');
+    });
+
+    // ════════════════════════════════════════════════════════════════════════
     // LIVE SPEAK-loop smoke test — connects a REAL Gemini Live session headless to
     // prove the in-session UI renders (status Connected + mic/end/timer controls),
     // not just the pre-connect screens. OPT-IN ONLY: runs with WATSON_LIVE=1 AND a
