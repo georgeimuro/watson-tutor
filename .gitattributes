@@ -1,0 +1,24 @@
+# Kill CRLF churn permanently. The repo is LF-canonical: every text file is
+# normalized to LF on commit and checked out as LF on every platform, so a
+# Windows/Mac round-trip can't re-flip line endings.
+* text=auto eol=lf
+
+# --- Explicit text (LF) ---
+*.html    text eol=lf
+*.js      text eol=lf
+*.mjs     text eol=lf
+*.css     text eol=lf
+*.json    text eol=lf
+*.md      text eol=lf
+*.py      text eol=lf
+*.sh      text eol=lf
+*.desktop text eol=lf
+
+# --- Binary (store bytes as-is, never diff, never eol-convert) ---
+*.png     binary
+*.jpg     binary
+*.jpeg    binary
+*.svg     binary
+*.ico     binary
+*.icns    binary
+*.gz      binary
