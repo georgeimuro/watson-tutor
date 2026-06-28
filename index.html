@@ -7300,6 +7300,28 @@ function showSrsReview() {
   renderSrsCard();
 }
 
+// Turn a generated example sentence into a cloze (the target blanked out), so the
+// already-generated `context` drives PRODUCTIVE recall instead of sitting unread
+// on the back. Cloze = retrieval + context, which transfers to production better
+// than isolated pairs (Webb 2007). Returns { cloze, answer } or null if the
+// target can't be located in the sentence (then we fall back to a meaning prompt).
+function srsEscapeRegExp(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+function buildCloze(sentence, word) {
+  if (!sentence || !word) return null;
+  const w = String(word).trim();
+  // Try the whole headword first, then its last token so "la araña" still blanks
+  // "araña" when the sentence drops the article.
+  const candidates = [w];
+  const toks = w.split(/\s+/);
+  if (toks.length > 1 && toks[toks.length - 1]) candidates.push(toks[toks.length - 1]);
+  for (const cand of candidates) {
+    if (!cand) continue;
+    const re = new RegExp(srsEscapeRegExp(cand), 'i');
+    if (re.test(sentence)) return { cloze: sentence.replace(re, '———'), answer: cand };
+  }
+  return null;
+}
+
 function renderSrsCard() {
   const body = document.getElementById('srsBody');
   const progressEl = document.getElementById('srsProgress');
@@ -7327,12 +7349,22 @@ function renderSrsCard() {
     korean: 'Korean', french: 'French', english: 'English', chinese: 'Chinese' };
   const langLabel = langNames[card.lang] || card.lang;
 
-  // Direction. Production (Pimsleur "anticipate then reveal" / Swain pushed output)
-  // is the speaking modality: prompt now, target hidden until reveal. It's the
-  // DEFAULT for error cards, and opt-in for vocab via card.cardMode === 'produce'.
+  // Direction, gated by proficiency. Production (Pimsleur "anticipate then reveal"
+  // / Swain pushed output) is the speaking modality, but Webb (2007) shows
+  // receptive-first then productive: beginners (A1: newcomer/traveler) review
+  // vocab in RECOGNITION; from A2 (local) up the default flips to PRODUCTION
+  // (cloze when the example sentence yields one, else a meaning prompt). Error
+  // cards are ALWAYS production — saying your own correction aloud is the point.
+  // Explicit card.cardMode overrides the level default either way.
   const isError = card.source === 'error';
-  const produce = card.cardMode === 'produce' || isError;
   const target = String(isError ? (card.correct || card.word) : card.word);
+  const levelIdx = LEVEL_ORDER.indexOf(getUserLevel(card.lang));
+  const levelWantsProduce = levelIdx >= LEVEL_ORDER.indexOf('local');   // A2+
+  const cloze = !isError && card.context ? buildCloze(card.context, card.word) : null;
+  const produce = isError ? true
+                : card.cardMode === 'produce' ? true
+                : card.cardMode === 'recognition' ? false
+                : levelWantsProduce;
   const speakerBtn = `<button onclick="speakWord('${target.replace(/'/g, "\\'")}', '${card.lang}')" style="background:none;border:1px solid var(--border);border-radius:50%;width:36px;height:36px;cursor:pointer;color:var(--amber);font-size:16px;margin:8px auto;" aria-label="Play pronunciation">&#128264;</button>`;
 
   let frontHtml, backHtml;
@@ -7341,14 +7373,20 @@ function renderSrsCard() {
     // must say it from memory before revealing.
     const tag = isError
       ? '<div class="srs-card-lang" style="color:var(--amber);">&#127919; Fix your mistake</div>'
-      : '<div class="srs-card-lang" style="color:var(--text3);">Say it aloud</div>';
-    frontHtml = isError
-      ? `${tag}
+      : `<div class="srs-card-lang" style="color:var(--text3);">${cloze ? 'Fill the blank — aloud' : 'Say it aloud'}</div>`;
+    if (isError) {
+      frontHtml = `${tag}
          <div class="srs-card-meaning">You said: <span style="color:var(--red, #d98a8a);">“${escapeHtml(card.said || '…')}”</span></div>
-         <div class="srs-card-context">Say it correctly aloud, then reveal.</div>`
-      : `${tag}
+         <div class="srs-card-context">Say it correctly aloud, then reveal.</div>`;
+    } else if (cloze) {
+      frontHtml = `${tag}
+         <div class="srs-card-word" style="font-size:1.3rem;">${escapeHtml(cloze.cloze)}</div>
+         <div class="srs-card-context">(${escapeHtml(card.meaning)}) — say the missing word in ${langLabel}, then reveal.</div>`;
+    } else {
+      frontHtml = `${tag}
          <div class="srs-card-word" style="font-size:1.4rem;">${escapeHtml(card.meaning)}</div>
          <div class="srs-card-context">Say it in ${langLabel} aloud, then reveal.</div>`;
+    }
     const backInner = isError
       ? `<div class="srs-card-word">${escapeHtml(target)}</div>
          ${speakerBtn}
@@ -7359,6 +7397,7 @@ function renderSrsCard() {
          ${speakerBtn}
          ${card.reading ? `<div class="srs-card-reading">${escapeHtml(card.reading)}</div>` : ''}
          ${card.romaji ? `<div class="srs-card-romaji">${escapeHtml(card.romaji)}</div>` : ''}
+         ${!cloze ? `<div class="srs-card-meaning">${escapeHtml(card.meaning)}</div>` : ''}
          ${card.context ? `<div class="srs-card-context">"${escapeHtml(card.context)}"</div>` : ''}
          ${card.etymology ? `<div class="srs-card-etymology">Etymology: ${escapeHtml(card.etymology)}</div>` : ''}
          ${card.mnemonic ? `<div class="srs-card-mnemonic">Mnemonic: ${escapeHtml(card.mnemonic)}</div>` : ''}`;
