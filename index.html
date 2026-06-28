@@ -530,7 +530,32 @@
     box-shadow: 0 0 6px var(--amber-glow), 0 0 16px rgba(200, 148, 62, 0.15);
   }
 
-  .status-dot.error { background: var(--red); }
+  .status-dot.error { background: var(--red); box-shadow: 0 0 6px rgba(176, 74, 58, 0.5); }
+  .status-dot.connecting { background: var(--amber); animation: dotPulse 1s ease-in-out infinite; }
+  @keyframes dotPulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+
+  /* delta: toast notifications — surface previously-silent failures */
+  #toastHost {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    z-index: 9999; display: flex; flex-direction: column; gap: 8px;
+    align-items: center; pointer-events: none; max-width: 92vw;
+  }
+  .toast {
+    pointer-events: auto; cursor: pointer;
+    background: var(--surface2); color: var(--text);
+    border: 1px solid var(--border-light); border-left: 3px solid var(--brass);
+    border-radius: 6px; padding: 11px 16px; max-width: 440px;
+    font-family: var(--body); font-size: 13.5px; line-height: 1.45;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+    opacity: 0; transform: translateY(10px);
+    transition: opacity 0.28s ease, transform 0.28s ease;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast-error { border-left-color: var(--red); }
+  .toast-success { border-left-color: var(--green); }
+  .toast-info { border-left-color: var(--amber); }
+  .mic-btn.mic-error { border-color: var(--red) !important; }
+  .mic-btn.mic-error::before { border-color: rgba(176, 74, 58, 0.4) !important; }
 
   .settings-btn {
     background: none;
@@ -3680,6 +3705,44 @@ let micMuted = false;
 let reviewMarkdown = '';
 let sessionMode = 'guided';
 
+// ── Connection status + toasts (delta: make silent failures visible) ──
+let sessionActive = false;      // true while a live voice session is up (distinguishes a drop from an intentional end)
+let disconnectNotified = false; // guard so one drop = one toast
+
+// Centralized connection indicator. state: 'connecting' | 'connected' | 'lost' | 'off'
+function setConnStatus(state) {
+  const dot = document.getElementById('statusDot');
+  if (!dot) return;
+  dot.classList.remove('connected', 'error', 'connecting');
+  if (state === 'off') { dot.style.display = 'none'; dot.removeAttribute('title'); return; }
+  dot.style.display = '';
+  if (state === 'connecting') { dot.classList.add('connecting'); dot.title = 'Connecting…'; }
+  else if (state === 'connected') { dot.classList.add('connected'); dot.title = 'Connected'; }
+  else if (state === 'lost') { dot.classList.add('error'); dot.title = 'Connection lost'; }
+}
+
+// Lightweight toast. type: 'info' | 'error' | 'success'. duration 0 = sticky (click to dismiss).
+function showToast(message, type = 'info', duration = 4500) {
+  let host = document.getElementById('toastHost');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'toastHost';
+    host.setAttribute('role', 'status');
+    host.setAttribute('aria-live', 'polite');
+    document.body.appendChild(host);
+  }
+  const el = document.createElement('div');
+  el.className = 'toast toast-' + type;
+  el.textContent = message;
+  el.onclick = () => { el.classList.remove('show'); setTimeout(() => el.remove(), 300); };
+  host.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  if (duration > 0) {
+    setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 300); }, duration);
+  }
+  return el;
+}
+
 // ── Tab Bar Navigation ──
 function switchTab(tab) {
   // Update tab bar active state
@@ -4338,6 +4401,8 @@ async function startSession() {
   if (savedMode) setMode(savedMode);
 
   // Clean up any previous session
+  sessionActive = false;        // suppress disconnect toast from closing the old socket
+  disconnectNotified = false;
   if (ws) { try { ws.close(); } catch(e) {} ws = null; }
   stopMic();
   clearPlayback();
@@ -4347,6 +4412,7 @@ async function startSession() {
   const systemPrompt = buildLessonPrompt(selectedLang, settings);
   const url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=${settings.apiKey}`;
   ws = new WebSocket(url);
+  setConnStatus('connecting');
   transcripts = [];
   sessionAudioChunks = [];
   opusChunks = [];
@@ -4365,7 +4431,8 @@ async function startSession() {
         outputAudioTranscription: {}
       }
     }));
-    document.getElementById('statusDot').classList.add('connected');
+    sessionActive = true;
+    setConnStatus('connected');
     showSession();
     startTimer();
     startMic();
@@ -4464,21 +4531,41 @@ async function startSession() {
   });
 
   ws.addEventListener('error', () => {
-    document.getElementById('statusDot').classList.remove('connected');
-    document.getElementById('statusDot').classList.add('error');
+    setConnStatus('lost');
+    // If we never connected, the socket failed to open — usually a bad key or no network.
+    if (!sessionActive && !disconnectNotified) {
+      disconnectNotified = true;
+      showToast('Couldn’t connect. Check your API key and internet connection, then try again.', 'error', 7000);
+    }
     updateGaslightLamp();
   });
   ws.addEventListener('close', () => {
-    document.getElementById('statusDot').classList.remove('connected');
+    setConnStatus('lost');
+    // A close while the session was live = an unexpected drop (network, quota, idle timeout).
+    if (sessionActive && !disconnectNotified) {
+      disconnectNotified = true;
+      showToast('Connection lost. You can still tap End Session to save your review.', 'error', 8000);
+    }
+    sessionActive = false;
     updateGaslightLamp();
   });
 }
 
 // ── Mic ──
 async function startMic() {
-  micStream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, sampleRate: 16000, echoCancellation: true, noiseSuppression: true }
-  });
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, sampleRate: 16000, echoCancellation: true, noiseSuppression: true }
+    });
+  } catch (e) {
+    const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+    showToast(denied
+      ? 'Microphone blocked. Allow mic access in your browser’s site settings, then start again.'
+      : 'No microphone found. Check your audio input device and start again.', 'error', 8000);
+    const btn = document.getElementById('micBtn');
+    if (btn) { btn.classList.remove('listening'); btn.classList.add('mic-error'); }
+    return;
+  }
   audioContext = new AudioContext({ sampleRate: 16000 });
   const source = audioContext.createMediaStreamSource(micStream);
   const blob = new Blob([workletCode], { type: 'application/javascript' });
@@ -4498,7 +4585,9 @@ async function startMic() {
   source.connect(workletNode);
   workletNode.connect(audioContext.destination);
   micMuted = false;
-  document.getElementById('micBtn').classList.add('listening');
+  const micBtn = document.getElementById('micBtn');
+  micBtn.classList.remove('mic-error');
+  micBtn.classList.add('listening');
 
   // Start Opus recording in parallel (for post-session review)
   try {
@@ -4636,6 +4725,7 @@ function showSession() {
   renderCheatSheet();
 }
 async function endSession() {
+  sessionActive = false;        // intentional end — don't fire the disconnect toast
   const duration = stopTimer();
   const elapsed = Math.floor((Date.now() - sessionStart) / 1000);
   await stopMic();
@@ -4648,7 +4738,7 @@ async function endSession() {
   // Check for Elementary rank achievement
   setTimeout(() => checkElementaryRank(), 1000);
 
-  document.getElementById('statusDot').classList.remove('connected');
+  setConnStatus('off');
   document.getElementById('sessionScreen').classList.remove('active');
   document.getElementById('reviewScreen').classList.add('active');
   document.getElementById('reviewTimer').textContent = duration;
@@ -4904,7 +4994,7 @@ function downloadSessionAudio() {
   }
   // Fallback to WAV
   console.log('Audio chunks:', sessionAudioChunks.length);
-  if (sessionAudioChunks.length === 0) { alert('No audio recorded.'); return; }
+  if (sessionAudioChunks.length === 0) { showToast('No audio was recorded for this session.', 'error'); return; }
   const wavBlob = buildWav(sessionAudioChunks);
   console.log('WAV size:', (wavBlob.size / 1024 / 1024).toFixed(1) + 'MB');
   const url = URL.createObjectURL(wavBlob);
@@ -4926,11 +5016,12 @@ function goHome() {
   // If in a session, confirm before leaving
   if (ws && ws.readyState === WebSocket.OPEN) {
     if (!confirm('End the current session and return home?')) return;
+    sessionActive = false;      // intentional leave — suppress disconnect toast
     stopTimer(); stopMic();
     ws.close(); ws = null;
     clearPlayback();
-    document.getElementById('statusDot').classList.remove('connected');
   }
+  setConnStatus('off');
   document.getElementById('sessionScreen').classList.remove('active');
   document.getElementById('reviewScreen').classList.remove('active');
   document.getElementById('progressScreen').classList.remove('active');
@@ -6398,6 +6489,23 @@ function speakWord(word, lang) {
   utterance.rate = 0.8;
   speechSynthesis.speak(utterance);
 }
+
+// delta: session shortcuts (M = mute, Esc = close settings) + backdrop-to-dismiss settings
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    const modal = document.getElementById('settingsModal');
+    if (modal && modal.classList.contains('active')) { e.preventDefault(); closeSettings(); return; }
+  }
+  const sess = document.getElementById('sessionScreen');
+  if (!sess || !sess.classList.contains('active')) return;
+  const tag = (document.activeElement && document.activeElement.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (e.key === 'm' || e.key === 'M') { e.preventDefault(); toggleMic(); }
+});
+(function () {
+  const modal = document.getElementById('settingsModal');
+  if (modal) modal.addEventListener('click', (e) => { if (e.target === modal) closeSettings(); });
+})();
 
 // Keyboard shortcuts for SRS review
 document.addEventListener('keydown', (e) => {
