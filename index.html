@@ -5008,13 +5008,23 @@ let lastSender = null, lastBubble = null, turnCounter = 0;
 // raw concat (the old `prev + ' ' + frag` inserted spurious spaces that split words and
 // garbled both the on-screen transcript and the text fed to annotation/kuroshiro → wrong
 // vocab/cards). If a future build delivers CUMULATIVE partials instead (each frame =
-// full-text-so-far, e.g. "Je","Je vou","Je voudrais"), the startsWith() check detects it
-// and replaces rather than duplicating. Correct under either delivery model.
+// full-text-so-far, e.g. "Je","Je vou","Je voudrais"), the length+startsWith() check detects
+// it and replaces rather than duplicating. Correct under either delivery model.
+//
+// Cumulative requires the new frame to be STRICTLY LONGER and extend prev. Equal frames are
+// treated as incremental (append), so a genuinely repeated token — "そう","そう" → "そうそう",
+// or "no","no" — is kept, not swallowed as a duplicate. (A bare frag.startsWith(prev) was
+// true when frag===prev and silently dropped the repeat from transcript/annotation/cards.)
+//
+// Out-of-order partials are NOT reordered here: the Live API delivers transcription frames
+// in order, and a "drop the shorter prefix" heuristic would wrongly delete real repeated
+// CJK tokens (incremental "そう","そう","そう" → only one survives). Ordered delivery is the
+// documented contract; reordering is deliberately out of scope (accepted, see redteam #4).
 function appendTranscriptFragment(prev, frag) {
   prev = prev || '';
   frag = (frag == null) ? '' : String(frag);
-  if (prev && frag.startsWith(prev)) return frag;   // cumulative partial → replace
-  return prev + frag;                               // incremental fragment → concatenate
+  if (prev && frag.length > prev.length && frag.startsWith(prev)) return frag;  // cumulative → replace
+  return prev + frag;                                                           // incremental → concatenate
 }
 
 // Pure join of the ordered inputTranscription/outputTranscription .text values for ONE
@@ -5028,6 +5038,11 @@ if (typeof window !== 'undefined') window.joinTranscriptionFragments = joinTrans
 
 function addTranscript(role, text, name) {
   const container = document.getElementById('transcript');
+  // Stamp each fragment. `time` = the turn's first fragment, `endTime` = its latest — the
+  // span the ASR partials covered. computeStudentSpeech() needs this to estimate spoken
+  // seconds, since fragments now merge into ONE record (a single `time` collapsed the turn
+  // to zero duration → spoken-minutes undercount). (redteam #3)
+  const nowISO = new Date().toISOString();
   if (role === lastSender && lastBubble) {
     // Gemini 2.5 Live streams transcription INCREMENTALLY, and each fragment already
     // carries its own spacing (e.g. " Ho","w"," are" → " How are"). Concatenate RAW:
@@ -5045,8 +5060,8 @@ function addTranscript(role, text, name) {
     // Merge consecutive same-role fragments into ONE transcript record (not one row per
     // fragment) so the text-only review / convoText sees whole utterances, not shards.
     const last = transcripts[transcripts.length - 1];
-    if (last && last.role === role) last.text = lastBubble.dataset.raw;
-    else transcripts.push({ role, text, name, time: new Date().toISOString() });
+    if (last && last.role === role) { last.text = lastBubble.dataset.raw; last.endTime = nowISO; }
+    else transcripts.push({ role, text, name, time: nowISO, endTime: nowISO });
   } else {
     turnCounter++;
     const tid = 'turn-' + turnCounter;
@@ -5059,7 +5074,7 @@ function addTranscript(role, text, name) {
     container.appendChild(div);
     lastBubble = bubble;
     lastSender = role;
-    transcripts.push({ role, text, name, time: new Date().toISOString() });
+    transcripts.push({ role, text, name, time: nowISO, endTime: nowISO });
   }
   container.scrollTop = container.scrollHeight;
 }
@@ -5615,9 +5630,12 @@ function computeStudentSpeech() {
   let turns = 0, seconds = 0, inRun = false, runStart = 0, runEnd = 0;
   for (const t of (transcripts || [])) {
     if (t.role === 'user') {
-      const ts = Date.parse(t.time) || 0;
-      if (!inRun) { inRun = true; turns++; runStart = ts; runEnd = ts; }
-      else { runEnd = ts; }
+      // Fragments merge into one record, so a turn's span is time→endTime (not a single
+      // stamp). endTime||time keeps legacy/unmerged records working. (redteam #3)
+      const start = Date.parse(t.time) || 0;
+      const end = Date.parse(t.endTime || t.time) || start;
+      if (!inRun) { inRun = true; turns++; runStart = start; runEnd = end; }
+      else { runEnd = Math.max(runEnd, end); }
     } else if (inRun) {
       seconds += Math.max((runEnd - runStart) / 1000, 2);
       inRun = false;
