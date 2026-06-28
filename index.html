@@ -4223,6 +4223,11 @@ function buildLessonPrompt(lang, settings) {
   prompt += `- IMPORTANT: Keep your turns SHORT. This is a conversation, not a lecture. Wait for the student to respond.\n`;
   prompt += `- Be PROACTIVE: teach vocabulary and share etymology naturally.\n`;
   prompt += `- Track mistakes — if the same error happens twice, flag the pattern.\n`;
+  // Lyster & Ranta: elicited self-repair (prompts) drives far more noticing/uptake than
+  // recasts (just restating it correctly). Push self-correction for HIGH-VALUE errors only;
+  // recasts are fine for one-off slips. Prompt wording only — no extra calls, voice stays live.
+  prompt += `- When the error is HIGH-VALUE (it recurs, blocks meaning, or is core grammar), don't just restate it correctly — first NUDGE the student to fix it themselves: signal that something was off and invite them to try saying it again, WITHOUT giving the answer yet. If they self-correct, confirm warmly; if they can't after a hint or two, give the correct form and have them repeat it once. Correct ONE thing at a time so it actually gets noticed.\n`;
+  prompt += `- For a minor one-off slip, a quick natural restatement is fine — keep the conversation flowing, don't over-correct or turn this into a grammar drill.\n`;
   prompt += `- Be natural, warm, responsive. This is a real-time voice conversation.\n`;
   prompt += `- Naturally reuse vocabulary from previous conversations.\n`;
   // L3: honor the native-language picker — give hints/translations in the
