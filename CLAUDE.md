@@ -21,16 +21,18 @@ This is how Watson connects to Google's AI for voice conversations.
 
 ### 2. Install Python 3 (if you don't have it)
 
-Open Terminal (search "Terminal" in Spotlight) and type:
+Open a terminal (press **Ctrl+Alt+T**, or search "Terminal" in Activities) and type:
 
 ```
 python3 --version
 ```
 
-If you see a version number like `Python 3.x.x`, you're good. If not:
+If you see a version number like `Python 3.x.x`, you're good. Ubuntu ships Python 3
+by default, so you almost certainly already do. If not:
 
-- **Mac**: Download from https://www.python.org/downloads/
-- **Windows**: Download from https://www.python.org/downloads/ and check "Add to PATH" during install
+```
+sudo apt update && sudo apt install python3
+```
 
 ### 3. Install Anki (free flashcard app)
 
@@ -47,17 +49,20 @@ This lets Claude send flashcards directly into Anki.
 
 ### 5. Install edge-tts (text-to-speech for flashcards)
 
-In Terminal, run:
+edge-tts is only needed for Spanish/Arabic/Russian flashcard audio (Japanese uses gTTS),
+so you can set it up later — it isn't required for the voice conversation itself.
+
+Recent Ubuntu blocks `pip install` into the system Python (the "externally-managed-environment"
+error, PEP 668), so install edge-tts in its own isolated environment with **pipx**:
 
 ```
-pip3 install edge-tts
+sudo apt install pipx
+pipx ensurepath
+pipx install edge-tts
 ```
 
-If that doesn't work, try:
-
-```
-pip install edge-tts
-```
+Open a new terminal afterward so `edge-tts` is on your PATH. (A virtualenv works too if you
+prefer: `python3 -m venv ~/.venvs/watson && ~/.venvs/watson/bin/pip install edge-tts`.)
 
 ### 6. Download the Japanese Dictionary (only if learning Japanese)
 
@@ -75,17 +80,22 @@ cd ~/watson-tutor
 
 ### 7. Start the Server
 
-Every time you want to use Watson, open Terminal and run:
+Every time you want to use Watson, open a terminal and run:
 
 ```
-cd ~/watson-tutor && python3 -m http.server 8787
+cd ~/watson-tutor && python3 serve.py
 ```
 
-Leave this Terminal window open while you use the app.
+This serves the app on http://localhost:8787 with the correct content types — use it
+instead of `python3 -m http.server`, which mislabels some assets. Leave this terminal
+window open while you use the app; closing it stops the server.
+
+Or just run `./run.sh` (or launch **Watson Tutor** from your apps menu), which starts the
+server and opens your browser to the app for you.
 
 ### 8. Open Watson Tutor
 
-Open **Chrome** or **Safari** and go to:
+Open **Firefox** or **Chrome** and go to:
 
 ```
 http://localhost:8787
@@ -281,15 +291,15 @@ When someone opens Claude Code in the watson-tutor directory for the first time:
 
 ## Troubleshooting
 
-**"python3 not found"** — Install Python from https://www.python.org/downloads/
+**"python3 not found"** — Install it with `sudo apt install python3`
 
-**"pip3 not found"** — Try `python3 -m pip install edge-tts` instead
+**"externally-managed-environment" when installing edge-tts** — Ubuntu blocks pip from writing to the system Python. Use pipx instead (see step 5): `sudo apt install pipx && pipx install edge-tts`.
 
 **AnkiConnect not responding** — Make sure Anki is open. The plugin only works while Anki is running.
 
 **No review file found** — Make sure you clicked "End Session" in Watson before asking Claude to make cards. The file should be in your Downloads folder.
 
-**Server won't start** — Make sure nothing else is using port 8787. If so, try `python3 -m http.server 8788` and go to http://localhost:8788 instead.
+**Server won't start ("Address already in use")** — Something is already using port 8787. Stop it with `fuser -k 8787/tcp` (or run `ss -ltnp | grep 8787` to see what it is), then start the server again. The port is set near the bottom of `serve.py` if you ever need to change it.
 
 ---
 

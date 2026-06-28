@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Watson Tutor
+GenericName=Voice Language Tutor
+Comment=Local voice language tutor (Gemini Live) — serves on localhost:8787
+Exec=/home/sherloque/watson-tutor/run.sh
+Icon=/home/sherloque/watson-tutor/icon-192.png
+Terminal=true
+Categories=Education;Languages;
+Keywords=language;tutor;spanish;japanese;arabic;russian;anki;
+StartupNotify=false
