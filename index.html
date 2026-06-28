@@ -764,6 +764,91 @@
     font-family: var(--mono);
     font-size: 14px;
   }
+  /* Case Board empty state: same voice as .empty-state, tuned for the narrow panel */
+  .cb-empty {
+    padding: 32px 8px;
+    font-size: 13px;
+    line-height: 1.65;
+    font-style: italic;
+  }
+  .cb-empty-icon {
+    font-size: 28px;
+    opacity: 0.5;
+    margin-bottom: 12px;
+    font-style: normal;
+  }
+  .cb-empty-msg { margin-bottom: 16px; }
+  .cb-empty-cta {
+    width: 100%;
+    padding: 11px 12px;
+    background: var(--amber-soft);
+    border: 1px solid var(--amber);
+    border-radius: 4px;
+    color: var(--amber);
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    font-style: normal;
+    cursor: pointer;
+    transition: background 200ms cubic-bezier(0.4, 0, 0.2, 1), color 200ms cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .cb-empty-cta:hover, .cb-empty-cta:active { background: var(--amber); color: var(--bg); }
+  .cb-preview { margin-top: 24px; opacity: 0.4; font-style: normal; text-align: left; }
+  .cb-preview-label {
+    font-family: var(--mono); font-size: 12px; text-transform: uppercase;
+    letter-spacing: 2px; color: var(--text3); margin-bottom: 8px; text-align: center;
+  }
+  .cb-preview-case {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 8px 10px; background: var(--surface2); border: 1px solid var(--border);
+    border-left: 3px solid var(--brass); border-radius: 3px; margin-bottom: 6px;
+  }
+  .cb-preview-name { font-family: var(--body); font-size: 13px; color: var(--cream); }
+  .cb-preview-tag { font-family: var(--mono); font-size: 12px; color: var(--brass); text-transform: uppercase; }
+
+  /* ── Polish pass: eased entrances + sample-card preview (POLISH-RUBRIC #2,#4) ── */
+  @keyframes polishFadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .srs-empty, .cb-empty { animation: polishFadeUp 360ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+  /* The empty-state CTA must appear PROMPTLY — override .btn-primary's slow
+     0.7s/0.35s-delay fadeUp (which left the button invisible for ~1s here). */
+  .srs-empty .btn-primary { animation: polishFadeUp 300ms cubic-bezier(0.4, 0, 0.2, 1) 80ms both; }
+  /* Card flip + rating reveal feel eased, not pop-in (display none->shown restarts these) */
+  #srsCardBack, #srsRatingBtns { animation: polishFadeUp 260ms cubic-bezier(0.4, 0, 0.2, 1); }
+
+  .srs-sample-wrap { margin-top: 32px; }
+  .srs-sample-label {
+    font-family: var(--mono); font-size: 12px; color: var(--text3);
+    letter-spacing: 1px; text-transform: uppercase; margin-bottom: 12px;
+  }
+  .srs-sample-row { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .srs-sample {
+    position: relative; width: 200px; min-height: 104px; box-sizing: border-box;
+    background: var(--surface2); border: 1px dashed var(--border); border-radius: 6px;
+    padding: 20px 14px; cursor: pointer; text-align: center;
+    transition: border-color 200ms cubic-bezier(0.4, 0, 0.2, 1), transform 200ms cubic-bezier(0.4, 0, 0.2, 1);
+    animation: polishFadeUp 360ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+  .srs-sample:nth-child(2) { animation-delay: 70ms; }
+  .srs-sample:hover { border-color: var(--amber); transform: translateY(-2px); }
+  .srs-sample-badge {
+    position: absolute; top: 6px; right: 8px; font-family: var(--mono); font-size: 12px;
+    text-transform: uppercase; letter-spacing: 1px; color: var(--brass); opacity: 0.85;
+  }
+  .srs-sample-face { font-family: var(--body); font-size: 15px; color: var(--cream); line-height: 1.5; }
+  .srs-sample-face span { display: block; font-family: var(--mono); font-size: 12px; color: var(--text3); margin-top: 8px; }
+  .srs-sample-back { display: none; }
+  .srs-sample.flipped .srs-sample-front { display: none; }
+  .srs-sample.flipped .srs-sample-back { display: block; }
+  .srs-sample-dismiss {
+    margin-top: 16px; background: none; border: none; color: var(--text3);
+    font-family: var(--mono); font-size: 12px; text-decoration: underline; cursor: pointer;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .srs-empty, .cb-empty, #srsCardBack, #srsRatingBtns, .srs-sample, .srs-empty .btn-primary { animation: none !important; }
+    .srs-sample, .cb-empty-cta { transition: none !important; }
+  }
 
   /* ── Gamification ── */
   .streak-calendar {
@@ -5804,7 +5889,14 @@ function renderProgress() {
   const body = document.getElementById('progressBody');
 
   if (!stats) {
-    body.innerHTML = '<div class="empty-state">No sessions yet. Complete a conversation to see your progress here.</div>';
+    // POLISH-RUBRIC #1: status + reason + ONE cta inside the panel — a promise, not a void.
+    body.innerHTML = `
+      <div class="empty-state srs-empty">
+        <div class="srs-done-icon">&#128202;</div>
+        <h4>No progress yet</h4>
+        <p style="color:var(--text3);">Your talk-time, vocabulary mastered, and error trend will chart here after your first conversation.</p>
+        <button class="btn btn-primary" onclick="justTalkNow()" style="margin-top:20px;">Start a conversation</button>
+      </div>`;
     return;
   }
 
@@ -6571,7 +6663,20 @@ function updateCaseBoard() {
 
   const records = JSON.parse(localStorage.getItem('watson_sessions') || '[]');
   if (records.length === 0) {
-    el.innerHTML = '<div style="color:var(--text3);font-family:var(--mono);font-size:12px;font-style:italic;padding:20px 0;">No cases yet. Complete a session to begin your investigation.</div>';
+    // On-brand empty state (POLISH-RUBRIC #1: status + reason + ONE cta, never a
+    // blank panel) with an illustrative greyed PREVIEW of what will appear, so the
+    // panel reads as a promise rather than a void.
+    el.innerHTML = `
+      <div class="empty-state cb-empty">
+        <div class="cb-empty-icon">&#128270;</div>
+        <div class="cb-empty-msg">No evidence yet. Finish a conversation and the words you stumble on &mdash; and the mistakes you make &mdash; become focus areas and cards here.</div>
+        <button class="cb-empty-cta" onclick="justTalkNow()">Start a conversation</button>
+        <div class="cb-preview" aria-hidden="true">
+          <div class="cb-preview-label">Preview</div>
+          <div class="cb-preview-case"><span class="cb-preview-name">Gender agreement</span><span class="cb-preview-tag">focus</span></div>
+          <div class="cb-preview-case"><span class="cb-preview-name">Ser vs. estar</span><span class="cb-preview-tag">focus</span></div>
+        </div>
+      </div>`;
     return;
   }
 
@@ -6629,7 +6734,7 @@ function updateCaseBoard() {
     const lastWords = words.slice(-3).map(w => w.term).join(', ');
     html += '<div class="cb-section-title">Last Session</div>';
     html += `<div class="cb-last-session">
-      <div class="ls-date">${date} · ${last.language} · ${mins} min</div>
+      <div class="ls-date">${date} · ${last.language ? last.language[0].toUpperCase() + last.language.slice(1) : ''} · ${mins} min</div>
       ${lastWords ? '<div style="margin-top:4px;">Learned: ' + lastWords + '</div>' : ''}
     </div>`;
   }
@@ -7409,7 +7514,16 @@ let srsSessionStats = { reviewed: 0, forgot: 0, hard: 0, good: 0, easy: 0 };
 
 function showSrsReview() {
   const due = getDueCards();
-  if (due.length === 0) return;
+
+  // Always open the Card Review screen — never a dead button. Empty state if nothing's due.
+  document.getElementById('setupScreen').style.display = 'none';
+  document.getElementById('sessionScreen').classList.remove('active');
+  document.getElementById('reviewScreen').classList.remove('active');
+  document.getElementById('progressScreen').classList.remove('active');
+  document.getElementById('reviewCardsScreen').classList.add('active');
+  document.getElementById('caseBoard').classList.add('hidden');
+
+  if (due.length === 0) { renderSrsEmpty(); return; }
 
   // Error cards first (the learner's own mistakes are the highest-value review),
   // then vocab — each group shuffled.
@@ -7419,14 +7533,63 @@ function showSrsReview() {
   srsReviewIdx = 0;
   srsSessionStats = { reviewed: 0, forgot: 0, hard: 0, good: 0, easy: 0 };
 
-  document.getElementById('setupScreen').style.display = 'none';
-  document.getElementById('sessionScreen').classList.remove('active');
-  document.getElementById('reviewScreen').classList.remove('active');
-  document.getElementById('progressScreen').classList.remove('active');
-  document.getElementById('reviewCardsScreen').classList.add('active');
-  document.getElementById('caseBoard').classList.add('hidden');
-
   renderSrsCard();
+}
+
+// Empty state for the Card Review screen — never a blank panel (POLISH-RUBRIC #1:
+// status + reason + ONE cta). Distinguishes "no cards yet" (new user) from
+// "all caught up" (cards exist, none due). For a brand-new user it also shows a
+// dismissible set of labelled SAMPLE cards (#2) so they can feel the flip/answer
+// loop before generating any data. Reuses .srs-done layout.
+function renderSrsEmpty() {
+  const progressEl = document.getElementById('srsProgress');
+  if (progressEl) progressEl.textContent = '';
+  const body = document.getElementById('srsBody');
+  if (!body) return;
+  const total = getSrsCards().length;
+  let heading, sub;
+  if (total === 0) {
+    heading = 'No cards yet';
+    sub = 'Finish a conversation and the words you stumble on — plus the mistakes you make — become review cards here.';
+  } else {
+    const todayISO = new Date().toISOString().slice(0, 10);
+    const nextDue = getSrsCards().filter(c => c.due).map(c => c.due).sort().find(d => d > todayISO);
+    heading = 'All caught up';
+    sub = nextDue
+      ? `Nothing due right now. Your next card ripens on ${nextDue}.`
+      : 'Nothing due right now — come back after your next conversation.';
+  }
+  const showSamples = total === 0 && localStorage.getItem('watson_srs_demo_hidden') !== '1';
+  const samplesHtml = showSamples ? `
+      <div class="srs-sample-wrap">
+        <div class="srs-sample-label">A taste of the deck — tap a card to flip</div>
+        <div class="srs-sample-row">
+          <div class="srs-sample" onclick="this.classList.toggle('flipped')">
+            <span class="srs-sample-badge">Sample</span>
+            <div class="srs-sample-face srs-sample-front">&#127919; You said “<i>el agua</i>”<span>tap to see the fix</span></div>
+            <div class="srs-sample-face srs-sample-back"><b>el agua</b><span>“agua” is feminine but takes <i>el</i> in the singular.</span></div>
+          </div>
+          <div class="srs-sample" onclick="this.classList.toggle('flipped')">
+            <span class="srs-sample-badge">Sample</span>
+            <div class="srs-sample-face srs-sample-front">to water (plants)<span>say it, then tap</span></div>
+            <div class="srs-sample-face srs-sample-back"><b>regar</b><span>“Yo riego las plantas cada mañana.”</span></div>
+          </div>
+        </div>
+        <button class="srs-sample-dismiss" onclick="dismissSrsSamples()">Hide samples</button>
+      </div>` : '';
+  body.innerHTML = `
+    <div class="srs-done srs-empty">
+      <div class="srs-done-icon">&#128269;</div>
+      <h4>${heading}</h4>
+      <p style="color:var(--text3);">${sub}</p>
+      <button class="btn btn-primary" onclick="justTalkNow()" style="margin-top:20px;">Start a conversation</button>
+      ${samplesHtml}
+    </div>`;
+}
+
+function dismissSrsSamples() {
+  localStorage.setItem('watson_srs_demo_hidden', '1');
+  renderSrsEmpty();
 }
 
 // Turn a generated example sentence into a cloze (the target blanked out), so the
