@@ -956,15 +956,30 @@ async function main() {
           stability: 2, difficulty: 5, due: '2020-01-01', reps: 1, lapses: 0 }
       ]));
     };
-    // In-page measurement: horizontal overflow + sub-44px visible tap targets.
-    // Exempts the brand logo and WCAG-2.5.5-exempt inline text links.
-    const MOBILE_MEASURE = () => {
+    // DOCUMENTED font-size whitelist — the ONLY visible text allowed below 12px.
+    // Anything else <12px fails the per-screen font scan (this list is the ENTIRE
+    // whitelist; every entry must be justified, else the fix is to bump the text).
+    //
+    // - tab-bar label/badge (the iOS-convention ~10pt candidate) is NOT here: delta
+    //   BUMPED them to 12px rather than exempt, so they pass on their own merits.
+    // - The only exemptions are the decorative dimmed (opacity 0.4/0.5) keyboard-
+    //   shortcut affordances inside the SRS review buttons — the "(space)" reveal hint
+    //   and the "1/2/3/4" rating digits. They are de-emphasised chrome, not content
+    //   (redteam did not flag them; the matching content — .rating-days — is ≥12px).
+    const FONT_EXEMPT = [
+      '.srs-show-btn span[style*="opacity"]',     // "(space)" reveal hint, opacity 0.4
+      '.srs-rating-btn span[style*="opacity"]',   // "1/2/3/4" rating digits, opacity 0.5
+    ].join(', ');
+    // In-page measurement: (1) horizontal overflow, (2) sub-44px visible tap targets
+    // (logo + WCAG-2.5.5 inline text links exempted), (3) EXHAUSTIVE — every visible
+    // text node whose computed font-size is <12px and isn't in FONT_EXEMPT.
+    const MOBILE_MEASURE = (exemptSel) => {
       const overflow = document.documentElement.scrollWidth - window.innerWidth;
-      const sel = 'button, [role="button"], a[href], .onboard-item, .tab-bar-item, .mode-switch, select';
+      const tapSel = 'button, [role="button"], a[href], .onboard-item, .tab-bar-item, .mode-switch, select';
       const violators = [];
-      for (const el of document.querySelectorAll(sel)) {
-        if (el.classList.contains('logo') || el.closest('.logo')) continue;            // brand mark
-        if (el.tagName === 'A' && getComputedStyle(el).display === 'inline') continue; // inline text link
+      for (const el of document.querySelectorAll(tapSel)) {
+        if (el.classList.contains('logo') || el.closest('.logo')) continue;
+        if (el.tagName === 'A' && getComputedStyle(el).display === 'inline') continue;
         if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') continue;
         const r = el.getBoundingClientRect();
         if (r.width === 0 || r.height === 0) continue;
@@ -973,7 +988,29 @@ async function main() {
           violators.push(`${id} ${Math.round(r.width)}×${Math.round(r.height)}`);
         }
       }
-      return { overflow, violators };
+      // Exhaustive visible-text-node font scan.
+      const smallFonts = [], seenF = new Set();
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const txt = node.textContent.replace(/\s+/g, ' ').trim();
+        if (!txt) continue;
+        const el = node.parentElement;
+        if (!el) continue;
+        if (exemptSel && el.closest(exemptSel)) continue;
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        if (el.offsetParent === null && cs.position !== 'fixed') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        const fs = parseFloat(cs.fontSize);
+        if (fs < 12) {
+          const d = el.tagName.toLowerCase() + (el.id ? '#' + el.id : (el.className && el.className.toString ? '.' + el.className.toString().trim().split(/\s+/)[0] : ''));
+          const key = d + '|' + Math.round(fs);
+          if (!seenF.has(key)) { seenF.add(key); smallFonts.push(`${Math.round(fs)}px ${d} "${txt.slice(0, 18)}"`); }
+        }
+      }
+      return { overflow, violators, smallFonts };
     };
     async function mobileScreen(prep, { seed = true, viewport = MOBILE } = {}) {
       const context = await browser.newContext({ viewport });
@@ -986,7 +1023,7 @@ async function main() {
       await page.waitForTimeout(700);
       if (prep) await page.evaluate(prep);
       await page.waitForTimeout(300);
-      const m = await page.evaluate(MOBILE_MEASURE);
+      const m = await page.evaluate(MOBILE_MEASURE, FONT_EXEMPT);
       await context.close();
       return { ...m, cons, perr };
     }
@@ -996,7 +1033,8 @@ async function main() {
       ['landing/onboarding', null, { seed: false }],
       ['home (setup)', null, {}],
       ['settings modal', `openSettings();`, {}],
-      ['live session', `document.querySelectorAll('.onboard-screen,.review-screen,#setupScreen,#progressScreen,#reviewCardsScreen').forEach(e=>e.classList&&e.classList.remove('active'));document.getElementById('setupScreen').style.display='none';document.getElementById('sessionScreen').classList.add('active');`, {}],
+      ['ready (first-run)', `localStorage.removeItem('watson_api_key');window.selectLang({dataset:{lang:'spanish'}});`, {}],
+      ['live session', `document.querySelectorAll('.onboard-screen,.review-screen,#setupScreen,#progressScreen,#reviewCardsScreen').forEach(e=>e.classList&&e.classList.remove('active'));document.getElementById('setupScreen').style.display='none';document.getElementById('sessionScreen').classList.add('active');window.addTranscript&&window.addTranscript('user','hola que tal','George');`, {}],
       ['review cards (SRS)', `window.showSrsReview();`, {}],
       ['session debrief', `document.getElementById('setupScreen').style.display='none';document.getElementById('reviewScreen').classList.add('active');document.getElementById('reviewBody').innerHTML='<h2>Debrief</h2><p>'+'palabra '.repeat(80)+'</p>';`, {}],
       ['progress', `if(window.showProgress)window.showProgress();`, {}],
@@ -1012,27 +1050,37 @@ async function main() {
         const r = await mobileScreen(prep, opts);
         assert(r.violators.length === 0, `sub-44px tap targets: ${r.violators.join(', ')}`);
       });
+      await test(`mobile ${name}: every visible text ≥12px (exempt: tab-bar label/badge)`, async () => {
+        const r = await mobileScreen(prep, opts);
+        assert(r.smallFonts.length === 0, `un-exempted text <12px: ${r.smallFonts.join('  |  ')}`);
+      });
     }
 
-    // Readability: the small in-session labels the lanes bumped must render ≥12px at
-    // 390px (.sender 11→12 alpha, #modeSwitchLabel 10→12 alpha inside @media ≤600).
-    await test('mobile readability: key session labels render ≥12px font', async () => {
-      const ctx = await browser.newContext({ viewport: MOBILE });
-      await ctx.addInitScript(seedMobileHome);
-      const page = await ctx.newPage();
-      await page.goto(BASE(port), { waitUntil: 'load' });
-      await page.waitForTimeout(700);
-      const sizes = await page.evaluate(() => {
-        document.getElementById('setupScreen').style.display = 'none';
-        document.getElementById('sessionScreen').classList.add('active');
-        window.addTranscript('user', 'hola, ¿qué tal?', 'George');     // creates a .msg .sender
-        const px = sel => { const el = document.querySelector(sel); return el ? parseFloat(getComputedStyle(el).fontSize) : null; };
-        return { sender: px('.msg .sender'), modeLabel: px('#modeSwitchLabel') };
+    // First-run ready screen: with NO stored key the inline "Save Key" button must be
+    // in-viewport + actionable (Playwright trial-click verifies visible/stable/hit-
+    // testable/enabled, scrolling into view if the screen is scrollable). redteam found
+    // it BELOW THE FOLD on a non-scrollable ready screen → unreachable. Three viewports:
+    // smallest portrait, landscape, and a keyboard-open short height.
+    for (const [w, h, label] of [[320, 568, 'iPhone-SE portrait'], [844, 390, 'landscape'], [390, 400, 'keyboard-open']]) {
+      await test(`ready first-run: Save-Key reachable+clickable at ${w}×${h} (${label})`, async () => {
+        const context = await browser.newContext({ viewport: { width: w, height: h } });
+        await context.addInitScript(seedMobileHome);
+        const page = await context.newPage();
+        await page.goto(BASE(port), { waitUntil: 'load' });
+        await page.waitForTimeout(600);
+        await page.evaluate(() => { localStorage.removeItem('watson_api_key'); window.selectLang({ dataset: { lang: 'spanish' } }); });
+        await page.waitForTimeout(300);
+        const save = page.locator('#apiKeyInline button');
+        let visible = false, reachable = true, err = '';
+        try {
+          visible = await save.isVisible();
+          await save.click({ trial: true, timeout: 3500 });   // throws if not actionable/reachable
+        } catch (e) { reachable = false; err = String(e.message || e).split('\n')[0]; }
+        await context.close();
+        assert(visible, 'first-run Save-Key button is not visible on the ready screen');
+        assert(reachable, `Save-Key not reachable/clickable at ${w}×${h} — below the fold / not scrollable? (${err})`);
       });
-      await ctx.close();
-      assert(sizes.sender !== null && sizes.sender >= 12, `.sender renders ${sizes.sender}px (<12)`);
-      assert(sizes.modeLabel !== null && sizes.modeLabel >= 12, `#modeSwitchLabel renders ${sizes.modeLabel}px (<12)`);
-    });
+    }
 
     // Safe-area: the headless gate is BLIND to env() (=0, no notch), so guard the iOS
     // home-indicator fix at SOURCE level — the bottom action bars must pad for the inset.
