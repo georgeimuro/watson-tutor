@@ -1395,6 +1395,65 @@
     50% { box-shadow: 0 0 24px var(--amber-glow), 0 0 48px rgba(200, 148, 62, 0.15); }
   }
 
+  /* U2: "Tutor is speaking" indicator. Floats above the centered controls bar, out of
+     flow (absolute) so toggling it never shifts the mic. Cue is text + animated bars +
+     color — not color alone. Visibility is driven by the .speaking class, flipped only
+     on OFF<->ON transitions (never per audio chunk). */
+  .speaking-indicator {
+    position: absolute;
+    top: -13px;
+    left: 50%;
+    transform: translateX(-50%) translateY(4px);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 3px 11px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: var(--text3);
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease, transform 0.25s ease, color 0.25s ease, border-color 0.25s ease;
+  }
+  .speaking-indicator.speaking {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+    color: var(--amber);
+    border-color: var(--amber);
+  }
+  .speaking-indicator .sp-bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 13px;
+  }
+  .speaking-indicator .sp-bars span {
+    width: 3px;
+    height: 4px;
+    background: currentColor;
+    border-radius: 1px;
+  }
+  .speaking-indicator.speaking .sp-bars span {
+    animation: spBar 0.9s ease-in-out infinite;
+  }
+  .speaking-indicator .sp-bars span:nth-child(2) { animation-delay: 0.15s; }
+  .speaking-indicator .sp-bars span:nth-child(3) { animation-delay: 0.30s; }
+  .speaking-indicator .sp-bars span:nth-child(4) { animation-delay: 0.45s; }
+  @keyframes spBar {
+    0%, 100% { height: 4px; }
+    50% { height: 13px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .speaking-indicator.speaking .sp-bars span { animation: none; height: 9px; }
+    .speaking-indicator { transition: opacity 0.25s ease, color 0.25s ease; }
+  }
+
   .end-btn {
     width: 42px;
     height: 42px;
@@ -2064,6 +2123,23 @@
     margin-top: 32px;
     justify-content: flex-end;
   }
+
+  /* U7: styled confirm dialog (reuses .modal-overlay/.modal/.btn). */
+  .modal.confirm-modal { max-width: 360px; }
+  .modal.confirm-modal .confirm-text {
+    color: var(--text2);
+    font-family: var(--body);
+    font-size: 14.5px;
+    line-height: 1.6;
+    margin-top: 2px;
+    white-space: pre-line;        /* honour \n in messages like the old confirm() did */
+  }
+  .btn.btn-danger {
+    background: var(--red);
+    border-color: var(--red);
+    color: var(--cream);
+  }
+  .btn.btn-danger:hover { background: #c2553f; border-color: #c2553f; }
 
   /* ── Loading ── */
   .loading-spinner {
@@ -3529,6 +3605,12 @@
     </div>
   </div>
   <div class="controls">
+    <!-- U2: tutor-speaking indicator (role=status + aria-live announces on transition;
+         bars are decorative). Toggled only on OFF<->ON, driven off audio playback. -->
+    <div class="speaking-indicator" id="speakingIndicator" role="status" aria-live="polite">
+      <span class="sp-bars" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+      <span class="sp-label"></span>
+    </div>
     <div class="timer" id="timer">0:00</div>
     <button class="cheat-btn" id="cheatBtn" onclick="toggleCheatSheet()" title="Cheat sheet" aria-label="Cheat sheet">&#128209;</button>
     <button class="cheat-btn" id="autoBreakBtn" onclick="toggleAutoBreakdown()" title="Auto-show word breakdown" aria-label="Auto-show word breakdown">&#25991;</button>
@@ -3850,6 +3932,25 @@ function toggleSessionMode() {
 let playbackContext = null;
 let nextPlayTime = 0;
 
+// ── U2: "Tutor is speaking" indicator (driven off audio playback) ──
+// scheduleAudioChunk fires once per 24kHz output chunk during the tutor's turn. We must
+// NOT do per-chunk DOM work (sacred voice session). So we flip a single boolean and only
+// touch the DOM on the OFF<->ON transition; each chunk just (re)arms a debounce timer that
+// turns the cue OFF ~250ms after the last chunk. clearTimeout/setTimeout do no layout work.
+let tutorSpeaking = false;
+let speakingOffTimer = null;
+function setTutorSpeaking(on) {
+  if (on === tutorSpeaking) return;            // transition guard — no DOM churn per chunk
+  tutorSpeaking = on;
+  const el = document.getElementById('speakingIndicator');
+  if (!el) return;
+  el.classList.toggle('speaking', on);
+  const label = el.querySelector('.sp-label');
+  // Set the text on transition so the aria-live region announces "Tutor speaking" to
+  // screen readers (the cue is text, not color alone); clear it when the tutor stops.
+  if (label) label.textContent = on ? 'Tutor speaking' : '';
+}
+
 function scheduleAudioChunk(pcmData) {
   if (!playbackContext) {
     playbackContext = new AudioContext({ sampleRate: 24000 });
@@ -3867,11 +3968,20 @@ function scheduleAudioChunk(pcmData) {
   if (nextPlayTime < now) nextPlayTime = now;
   source.start(nextPlayTime);
   nextPlayTime += buffer.duration;
+  // U2: a chunk just played -> the tutor is speaking. Transition-guarded ON, then (re)arm
+  // the debounce so the cue clears 250ms after the final chunk. No per-chunk DOM work.
+  setTutorSpeaking(true);
+  if (speakingOffTimer) clearTimeout(speakingOffTimer);
+  speakingOffTimer = setTimeout(() => setTutorSpeaking(false), 250);
 }
 
 function clearPlayback() {
   if (playbackContext) { playbackContext.close(); playbackContext = null; }
   nextPlayTime = 0;
+  // U2: playback stopped (user interrupt, End Session, or Home) -> force the cue OFF now
+  // and cancel any pending debounce, so it never lingers into the user's listening state.
+  if (speakingOffTimer) { clearTimeout(speakingOffTimer); speakingOffTimer = null; }
+  setTutorSpeaking(false);
 }
 
 // ── Curriculum Data ──
@@ -4207,8 +4317,17 @@ function closeSettings() {
 })();
 
 // alpha (S4): wipe the API key + every watson_* localStorage entry. Privacy hygiene for shared machines.
-function clearLocalData() {
-  if (!confirm('Clear all Watson data from this browser?\n\nThis removes your API key, name, progress, and saved cards. It cannot be undone.')) return;
+async function clearLocalData() {
+  // U7: converted off native confirm() too, so the app has no native confirm() left and
+  // this destructive wipe gets a styled, focus-trapped, keyboard-accessible dialog.
+  const ok = await styledConfirm({
+    title: 'Clear all data?',
+    message: 'This removes your API key, name, progress, and saved cards from this browser. It cannot be undone.',
+    confirmLabel: 'Clear data',
+    cancelLabel: 'Cancel',
+    danger: true,
+  });
+  if (!ok) return;
   const keys = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
@@ -4585,7 +4704,15 @@ async function startSession() {
           // *inside* a <ruby> already inserted. Instead: collect surface\u2192meaning,
           // build a single alternation regex (longest surface first so \u65E5\u672C beats
           // \u672C), and replace every match in one scan of the ORIGINAL string.
-          let annotatedText = bbl.innerHTML;
+          // B6: build from the bubble's RAW text (data-raw), not its rendered
+          // innerHTML. Re-reading innerHTML re-ran this alternation regex over <ruby>
+          // markup a previous pass had already inserted (multi-chunk / late-ASR JP
+          // turns whose later append landed on an already-annotated bubble), which
+          // double-wrapped and malformed the ruby. escapeHtml matches how addTranscript
+          // renders text; Japanese surfaces are untouched by it so the regex below still
+          // matches. innerHTML is then set exactly once below, making this idempotent.
+          const rawText = bbl.dataset.raw != null ? bbl.dataset.raw : turnText;
+          let annotatedText = escapeHtml(rawText);
           const annMap = new Map();
           for (const w of jpWords) {
             if (w.meaning && /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/.test(w.surface) && !annMap.has(w.surface)) {
@@ -4753,6 +4880,10 @@ function addTranscript(role, text, name) {
   const container = document.getElementById('transcript');
   if (role === lastSender && lastBubble) {
     lastBubble.innerHTML += ' ' + escapeHtml(text);
+    // B6: track the raw (un-annotated) turn text alongside the rendered HTML, so the
+    // JP ruby-rewrite path can rebuild from this and never re-read already-annotated
+    // innerHTML (which caused double/malformed <ruby> on multi-chunk JP turns).
+    lastBubble.dataset.raw = (lastBubble.dataset.raw || '') + ' ' + text;
   } else {
     turnCounter++;
     const tid = 'turn-' + turnCounter;
@@ -4761,6 +4892,7 @@ function addTranscript(role, text, name) {
     div.innerHTML = `<div class="sender">${name}</div><div class="bubble" data-turn-id="${tid}"></div>`;
     const bubble = div.querySelector('.bubble');
     bubble.innerHTML = escapeHtml(text);
+    bubble.dataset.raw = text;            // B6: canonical raw text for this bubble
     container.appendChild(div);
     lastBubble = bubble;
     lastSender = role;
@@ -5203,10 +5335,86 @@ function newSession() {
   refreshHomeScreen();
 }
 
-function goHome() {
+// ── U7: styled, accessible confirm dialog (replaces native confirm()) ──
+// Promise-based so callers can `await` it. Reuses the .modal-overlay/.modal styling and
+// the same dialog semantics + Tab focus-trap as the settings modal (A4): role=alertdialog,
+// focus moved into the dialog, Tab trapped, Esc = cancel, focus restored to the opener on
+// close. Enter activates the focused (confirm) button, matching native confirm() muscle
+// memory. Resolves true (confirm) / false (cancel/Esc/backdrop). While it's open the
+// global keydown shortcuts bail (see the handler near the bottom), so it's truly modal.
+let confirmSeq = 0;
+function styledConfirm({ title = 'Are you sure?', message = '', confirmLabel = 'Confirm', cancelLabel = 'Cancel', danger = false } = {}) {
+  return new Promise((resolve) => {
+    // Only one confirm at a time; if somehow re-entered, drop the stale one.
+    const stale = document.getElementById('confirmOverlay');
+    if (stale) stale.remove();
+
+    const opener = (document.activeElement && document.activeElement !== document.body) ? document.activeElement : null;
+    const n = ++confirmSeq;
+    const titleId = 'confirmTitle' + n, msgId = 'confirmMsg' + n;
+
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay active';
+    overlay.id = 'confirmOverlay';
+
+    const dialog = document.createElement('div');
+    dialog.className = 'modal confirm-modal';
+    dialog.setAttribute('role', 'alertdialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', titleId);
+    if (message) dialog.setAttribute('aria-describedby', msgId);
+    dialog.innerHTML =
+      `<h3 id="${titleId}">${escapeHtml(title)}</h3>` +
+      (message ? `<p id="${msgId}" class="confirm-text">${escapeHtml(message)}</p>` : '') +
+      `<div class="btn-row">` +
+        `<button type="button" class="btn btn-secondary" data-act="cancel">${escapeHtml(cancelLabel)}</button>` +
+        `<button type="button" class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-act="confirm">${escapeHtml(confirmLabel)}</button>` +
+      `</div>`;
+    overlay.appendChild(dialog);
+    document.body.appendChild(overlay);
+
+    const cancelBtn = dialog.querySelector('[data-act="cancel"]');
+    const confirmBtn = dialog.querySelector('[data-act="confirm"]');
+
+    let done = false;
+    function close(result) {
+      if (done) return;
+      done = true;
+      overlay.remove();
+      if (opener && typeof opener.focus === 'function') { try { opener.focus(); } catch (_) {} }
+      resolve(result);
+    }
+    // Tab focus-trap + Esc, scoped to the dialog (same approach as the settings modal A4).
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); close(false); return; }
+      if (e.key !== 'Tab') return;
+      const list = Array.prototype.filter.call(
+        dialog.querySelectorAll('button:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+        (el) => el.offsetParent !== null
+      );
+      if (!list.length) return;
+      const first = list[0], last = list[list.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+    cancelBtn.addEventListener('click', () => close(false));
+    confirmBtn.addEventListener('click', () => close(true));
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(false); }); // backdrop = cancel
+    // Focus the confirm button so Enter confirms (matches native confirm); Esc/Cancel decline.
+    requestAnimationFrame(() => confirmBtn.focus());
+  });
+}
+
+async function goHome() {
   // If in a session, confirm before leaving
   if (ws && ws.readyState === WebSocket.OPEN) {
-    if (!confirm('End the current session and return home?')) return;
+    const leave = await styledConfirm({
+      title: 'End session?',
+      message: 'End the current session and return home?',
+      confirmLabel: 'End session',
+      cancelLabel: 'Stay',
+    });
+    if (!leave) return;
     sessionActive = false;      // intentional leave — suppress disconnect toast
     stopTimer(); stopMic();
     ws.close(); ws = null;
@@ -6692,6 +6900,9 @@ function speakWord(word, lang) {
 
 // delta: session shortcuts (M = mute, Esc = close settings) + backdrop-to-dismiss settings
 document.addEventListener('keydown', (e) => {
+  // U7: a styled confirm is modal — it handles its own Esc/Tab, and no app shortcut
+  // (mic toggle, settings Esc) should fire while it's open.
+  if (document.getElementById('confirmOverlay')) return;
   if (e.key === 'Escape') {
     const modal = document.getElementById('settingsModal');
     if (modal && modal.classList.contains('active')) { e.preventDefault(); closeSettings(); return; }
@@ -6709,6 +6920,7 @@ document.addEventListener('keydown', (e) => {
 
 // Keyboard shortcuts for SRS review
 document.addEventListener('keydown', (e) => {
+  if (document.getElementById('confirmOverlay')) return;   // U7: don't rate cards behind a modal confirm
   const srsScreen = document.getElementById('reviewCardsScreen');
   if (!srsScreen || !srsScreen.classList.contains('active')) return;
 
