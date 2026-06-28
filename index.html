@@ -1877,6 +1877,7 @@
     padding: 5px 8px;
     border-radius: 4px;
     min-height: 44px;
+    min-width: 44px;   /* was 35px wide — Apple HIG 44px tap target */
   }
   .case-board-mobile-toggle:active { color: var(--amber); border-color: var(--amber); }
 
@@ -3335,6 +3336,13 @@
       width: 100%;
       padding: 14px 24px;
     }
+    /* TTS / pronunciation button: the card renders it inline at 36px — min-* wins
+       over the inline width/height, lifting it to a 44px tap target (Apple HIG)
+       while keeping its round shape. */
+    .srs-card button[aria-label="Play pronunciation"] {
+      min-width: 44px;
+      min-height: 44px;
+    }
     .srs-rating-btns {
       gap: 6px;
       width: 100%;
@@ -3400,9 +3408,12 @@
       max-width: 100%;
     }
 
-    /* Evidence grid */
+    /* Evidence grid: single column, slightly larger desc for legibility (was 11px) */
     .evidence-grid {
       grid-template-columns: 1fr;
+    }
+    .evidence-card .ev-desc {
+      font-size: 12px;
     }
 
     /* Milestone rows */
