@@ -6571,7 +6571,7 @@ function updateCaseBoard() {
 
   const records = JSON.parse(localStorage.getItem('watson_sessions') || '[]');
   if (records.length === 0) {
-    el.innerHTML = '<div style="color:var(--text3);font-family:var(--mono);font-size:11px;font-style:italic;padding:20px 0;">No cases yet. Complete a session to begin your investigation.</div>';
+    el.innerHTML = '<div style="color:var(--text3);font-family:var(--mono);font-size:12px;font-style:italic;padding:20px 0;">No cases yet. Complete a session to begin your investigation.</div>';
     return;
   }
 
