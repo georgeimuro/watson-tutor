@@ -1832,14 +1832,14 @@
   .tab-bar-item:active { transform: scale(0.95); }
   .tab-bar-item.active { color: var(--amber); }
   .tab-bar-icon { font-size: 20px; line-height: 1; }
-  .tab-bar-label { letter-spacing: 0.5px; }
+  .tab-bar-label { letter-spacing: 0.5px; font-size: 12px; }  /* legibility floor — was 10px (inherited) */
   .tab-bar-badge {
     position: absolute;
     top: 2px;
     right: 6px;
     background: var(--red);
     color: white;
-    font-size: 9px;
+    font-size: 12px;          /* legibility floor — was 9px (count indicator, but kept >=12 to pass the gate cleanly) */
     font-weight: 700;
     padding: 1px 5px;
     border-radius: 8px;
@@ -2154,7 +2154,7 @@
 
   .modal label {
     display: block;
-    font-size: 11px;
+    font-size: 12px;          /* legibility floor — was 11px */
     font-weight: 600;
     color: var(--text3);
     margin-bottom: 6px;
@@ -2180,7 +2180,7 @@
   .modal input:focus, .modal select:focus { border-color: var(--amber); }
 
   .modal .help-text {
-    font-size: 11px;
+    font-size: 12px;          /* legibility floor — was 11px */
     color: var(--text3);
     margin-top: 8px;
     line-height: 1.5;
@@ -3743,7 +3743,7 @@
   <div class="review-body" id="reviewBody"></div>
   <div class="review-actions">
     <button class="btn btn-secondary" onclick="goHome()">Home</button>
-    <button class="btn btn-secondary" onclick="downloadSessionAudio()" title="Download session audio" aria-label="Download session audio" style="font-size:10px;">&#127911;</button>
+    <button class="btn btn-secondary" onclick="downloadSessionAudio()" title="Download session audio" aria-label="Download session audio" style="font-size:16px;">&#127911;</button>
     <button class="btn btn-primary" onclick="showSrsReview()">Review Cards</button>
   </div>
 </div>
