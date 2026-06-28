@@ -1,0 +1,29 @@
+{
+  "language": "spanish",
+  "cards": [
+    {
+      "word": "araña",
+      "meaning": "spider",
+      "pos": "noun, feminine",
+      "etymology": "From Latin aranea ('spider, spider's web'), source also of English 'arachnid' via Greek arákhnē.",
+      "mnemonic": "An ARANYA (jungle) is full of spiders — picture a giant araña hanging in the rainforest canopy.",
+      "context": "La **araña** teje su red en el jardín."
+    },
+    {
+      "word": "tejer",
+      "meaning": "to weave, to knit",
+      "pos": "verb",
+      "etymology": "From Latin texere ('to weave'), the same root as English 'textile', 'texture', and 'text'.",
+      "mnemonic": "TEJER sounds like 'tay-HAIR' — imagine weaving a sweater out of hair.",
+      "context": "Mi abuela sabe **tejer** bufandas de lana."
+    },
+    {
+      "word": "jardín",
+      "meaning": "garden",
+      "pos": "noun, masculine",
+      "etymology": "From Old French jardin, ultimately Frankish *gardo ('enclosure'), a cousin of English 'garden' and 'yard'.",
+      "mnemonic": "A JAR DEAN tends his garden — the dean keeps jars of seeds in the jardín.",
+      "context": "Los niños juegan en el **jardín** todas las tardes."
+    }
+  ]
+}
