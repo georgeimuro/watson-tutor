@@ -17,6 +17,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(__dirname, '..');
@@ -329,6 +330,157 @@ async function main() {
         `seeded card did not render: ${r.body.slice(0, 200)}`);
     });
 
+    // ════════════════════════════════════════════════════════════════════════
+    // HEADLINE CLAIMS — acceptance tests. Sherloque wants proof the product
+    // promises actually WORK, not just that the code exists. Some are RED until
+    // the fix-lanes land (CEFR-advance=alpha, error-cards=bravo, transcription=
+    // delta); the contract each lane must satisfy is in the assertion + cbus.
+    group('Headline claim 1 — steers toward the student\'s weaknesses');
+    const acc = await freshPage(browser);
+    await acc.page.goto(BASE(port), { waitUntil: 'load' });
+    await acc.page.waitForTimeout(800);
+
+    await test('buildLessonPrompt weaves in struggled (lapses>0) words AND builds on mastered (stability>10)', async () => {
+      const prompt = await acc.page.evaluate(() => {
+        localStorage.setItem('watson_srs_cards', JSON.stringify([
+          { word: 'pero', meaning: 'but', lang: 'spanish', lapses: 3, stability: 2, difficulty: 6 },
+          { word: 'gato', meaning: 'cat', lang: 'spanish', lapses: 0, stability: 15, difficulty: 4 },
+        ]));
+        localStorage.setItem('watson_sessions', JSON.stringify([{ language: 'spanish' }])); // not first session
+        if (typeof window.buildLessonPrompt !== 'function') throw new Error('buildLessonPrompt missing');
+        return window.buildLessonPrompt('spanish', { name: 'George' });
+      });
+      assert(/STRUGGLES WITH/i.test(prompt) && prompt.includes('pero'),
+        `struggled word not injected. Prompt excerpt: ${prompt.slice(0, 60)}…`);
+      assert(/KNOWS WELL/i.test(prompt) && prompt.includes('gato'),
+        `mastered word not injected.`);
+    });
+
+    // ──────────────────────────────────────────────────────────────────────
+    group('Headline claim 2 — adapts to the student\'s CEFR level');
+    await test('prompt reflects a high stored currentLevel (Debater), not Newcomer', async () => {
+      const prompt = await acc.page.evaluate(() => {
+        localStorage.setItem('watson_learning_profile', JSON.stringify({
+          spanish: { currentLevel: 'debater', currentUnit: 0, weaknesses: [], strengths: [],
+            gapHistory: [], errorTrend: [], sessionsAnalyzed: 3 }
+        }));
+        localStorage.setItem('watson_sessions', JSON.stringify([{ language: 'spanish' }]));
+        return window.buildLessonPrompt('spanish', { name: 'George' });
+      });
+      assert(prompt.includes('Debater'), 'prompt does not reflect the Debater level');
+      assert(!prompt.includes('Newcomer'), 'prompt still mentions Newcomer at a high level');
+    });
+
+    await test('[RED until alpha tutor-fix-cefr] level advances past Newcomer after progression', async () => {
+      // alpha contract: advanceProgress(lang) advances one curriculum UNIT per
+      // completed session (idempotent per watson_sessions count → push a session
+      // before each call); a mastery accelerator (mastered >= (units+1)*5) makes
+      // each unit need only 1 session. Seeding 6 mastered cards → 4 calls clear
+      // newcomer's 4 units → getUserLevel === 'traveler'.
+      const r = await acc.page.evaluate(() => {
+        localStorage.setItem('watson_learning_profile', JSON.stringify({
+          spanish: { currentLevel: 'newcomer', currentUnit: 0, weaknesses: [], strengths: [],
+            gapHistory: [], errorTrend: [], sessionsAnalyzed: 0 }
+        }));
+        localStorage.setItem('watson_srs_cards', JSON.stringify(
+          Array.from({ length: 6 }, (_, i) => ({ word: 'w' + i, lang: 'spanish', stability: 20, lapses: 0 }))));
+        if (typeof window.advanceProgress !== 'function')
+          return { advanced: false, reason: 'no advanceProgress entrypoint exposed' };
+        const sess = [];
+        for (let n = 0; n < 4; n++) {
+          sess.push({ language: 'spanish' });
+          localStorage.setItem('watson_sessions', JSON.stringify(sess));
+          window.advanceProgress('spanish');
+        }
+        const lvl = window.getUserLevel('spanish');
+        return { advanced: lvl !== 'newcomer', level: lvl };
+      });
+      assert(r.advanced, `level did not advance (${r.reason || 'still ' + r.level}). alpha lane: advanceProgress(lang).`);
+    });
+
+    // ──────────────────────────────────────────────────────────────────────
+    group('Headline claim 3 — remembers learned words (persist + sync)');
+    await test('session words persist as SRS cards and are deduped on re-run', async () => {
+      const r = await acc.page.evaluate(() => {
+        localStorage.removeItem('watson_srs_cards');
+        localStorage.setItem('watson_cheat_spanish', JSON.stringify([
+          { term: 'tejer', meaning: 'to weave' }, { term: 'regar', meaning: 'to water' },
+        ]));
+        if (typeof window.generateSrsCardsFromSession !== 'function') throw new Error('generateSrsCardsFromSession missing');
+        const first = window.generateSrsCardsFromSession('spanish');
+        const persisted = window.getSrsCards().map(c => c.word);
+        const second = window.generateSrsCardsFromSession('spanish'); // dedupe
+        return { firstCount: first.length, persisted, secondCount: second.length };
+      });
+      eq(r.firstCount, 2, 'cards minted from session');
+      assert(r.persisted.includes('tejer') && r.persisted.includes('regar'), `words not persisted: ${r.persisted}`);
+      eq(r.secondCount, 0, 're-running the same session should mint no duplicates');
+    });
+
+    await test('watson_srs_cards is in SYNC_KEYS (cards sync across devices)', () => {
+      const src = readFileSync(resolve(REPO, 'index.html'), 'utf8');
+      const m = src.match(/const SYNC_KEYS\s*=\s*\[([\s\S]*?)\]/);
+      assert(m, 'SYNC_KEYS array not found in index.html');
+      assert(/['"]watson_srs_cards['"]/.test(m[1]), 'watson_srs_cards is not in SYNC_KEYS — cards would not sync');
+      assert(/['"]watson_learning_profile['"]/.test(m[1]), 'watson_learning_profile is not in SYNC_KEYS');
+    });
+
+    // ──────────────────────────────────────────────────────────────────────
+    group('Headline claim 4 — mints error cards from review mistakes');
+    const synthReview = readFileSync(
+      resolve(REPO, 'test/watson_spanish_review_2026-06-28_synthetic.md'), 'utf8');
+    await test('[RED until bravo tutor-r5-srs-scheduler] error cards: source:error, produce-direction, scheduled + deduped', async () => {
+      // bravo contract: generateErrorCardsFromReview(reviewText, lang) is ASYNC and
+      // sends the debrief to Gemini (srsGeminiWithRetry, JSON {errors:[...]}). The LLM
+      // call can't run in CI, so we stub srsGeminiWithRetry + set a fake key — exactly
+      // the seam bravo specified. Dedup is by normalised correct-form + lang.
+      const r = await acc.page.evaluate(async (md) => {
+        localStorage.removeItem('watson_srs_cards');
+        localStorage.setItem('watson_api_key', 'test');
+        if (typeof window.generateErrorCardsFromReview !== 'function')
+          return { ok: false, reason: 'no generateErrorCardsFromReview entrypoint exposed' };
+        window.srsGeminiWithRetry = async () => ({ candidates: [{ content: { parts: [{ text:
+          JSON.stringify({ errors: [{ said: 'el araña', correct: 'la araña', why: 'araña is feminine', type: 'gender' }] }) }] } }] });
+        await window.generateErrorCardsFromReview(md, 'spanish');
+        const errCards = window.getSrsCards().filter(c => c.source === 'error');
+        await window.generateErrorCardsFromReview(md, 'spanish'); // dedupe pass
+        const afterDup = window.getSrsCards().filter(c => c.source === 'error').length;
+        return {
+          ok: errCards.length > 0,
+          count: errCards.length,
+          produce: errCards.every(c => c.cardMode === 'produce'),
+          scheduled: errCards.every(c => !!c.due),
+          deduped: afterDup === errCards.length,
+        };
+      }, synthReview);
+      assert(r.ok, `no source:'error' cards minted (${r.reason || ''}). bravo lane: generateErrorCardsFromReview(md, lang).`);
+      assert(r.produce, 'error cards are not in produce direction (cardMode!=="produce")');
+      assert(r.scheduled, 'error cards have no due date (not scheduled)');
+      assert(r.deduped, 'error cards duplicated on re-run (dedupe failed)');
+    });
+
+    // ──────────────────────────────────────────────────────────────────────
+    group('Headline claim 5 — transcription integrity');
+    await test('[RED until delta tutor-fix-speech] partial+final fragments join to clean user text', async () => {
+      const r = await acc.page.evaluate(() => {
+        if (typeof window.joinTranscriptionFragments !== 'function')
+          return { ok: false, reason: 'no joinTranscriptionFragments entrypoint exposed' };
+        const a = window.joinTranscriptionFragments(['Je', 'Je vou', 'Je voudrais', 'Je voudrais un café']);
+        const b = window.joinTranscriptionFragments(['', '  ']);
+        return { ok: true, a, b };
+      });
+      assert(r.ok, `${r.reason}. delta lane: expose joinTranscriptionFragments(frames).`);
+      eq(r.a, 'Je voudrais un café', 'growing partials not joined to the clean final string');
+      eq(r.b, '', 'empty/garbled fragments should yield empty text (card/feedback path must not consume it)');
+    });
+
+    await test('review payload excludes the noisy live text transcript (source-level guard)', () => {
+      const src = readFileSync(resolve(REPO, 'index.html'), 'utf8');
+      assert(/DO NOT include the text transcript/i.test(src),
+        'the review prompt no longer guards against feeding the buggy Live API transcript');
+    });
+
+    await acc.context.close();
     await fresh.context.close();
     await home.context.close();
   } finally {

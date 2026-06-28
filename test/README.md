@@ -48,6 +48,33 @@ Exit code `0` = all assertions passed, `1` = at least one assertion failed,
 Tests select by **id / role / text**, never by line number, so they survive
 edits that shift line numbers in `index.html`.
 
+## Headline-claim acceptance tests (8 more)
+
+A second group proves the product's *promises* actually work — not just that the
+code exists. These seed `localStorage` and call the real app functions
+(`buildLessonPrompt`, `generateSrsCardsFromSession`, `advanceProgress`,
+`generateErrorCardsFromReview`, …) directly in-page.
+
+| # | Claim | Status on master | Lane that makes it green |
+|---|-------|------------------|--------------------------|
+| 1 | Steers toward weaknesses — `buildLessonPrompt` injects struggled (`lapses>0`) words and builds on mastered (`stability>10`) | **green** | already shipped |
+| 2a | Adapts — prompt reflects a high stored `currentLevel` (Debater, not Newcomer) | **green** | already shipped |
+| 2b | Adapts — `currentLevel` *advances* past Newcomer after progression (`advanceProgress(lang)`) | **red** | alpha `tutor-fix-cefr` |
+| 3a | Remembers words — session vocab persists as SRS cards and dedupes on re-run | **green** | already shipped |
+| 3b | Remembers words — `watson_srs_cards` + `watson_learning_profile` are in `SYNC_KEYS` | **green** | already shipped |
+| 4 | Error cards — `generateErrorCardsFromReview` mints `source:'error'`, produce-direction, scheduled, deduped cards | **red** | bravo `tutor-r5-srs-scheduler` |
+| 5a | Transcription integrity — `joinTranscriptionFragments` joins growing partials to clean text, drops empty/garbled | **red** | delta `tutor-fix-speech` |
+| 5b | Feedback path excludes the noisy live text transcript (source-level guard present) | **green** | already shipped |
+
+The three **red** tests are intentional and labelled `[RED until <lane>]`. They
+encode the contract each lane agreed to (entrypoint name + behaviour, confirmed
+over the team bus), so they flip to green the moment that lane merges — and the
+full suite going green on master is the definition of "finished".
+
+The error-card test (4) stubs the one thing that can't run in CI — the Gemini
+JSON call (`srsGeminiWithRetry`) — and sets a throwaway `watson_api_key`, exactly
+the seam bravo specified. Everything else is the real minting + dedup path.
+
 ## What is intentionally NOT covered
 
 This suite runs in CI/headless with **no secrets and no hardware**. The
@@ -70,6 +97,14 @@ Gemini API key and/or a microphone, which can't live in CI:
 In short: this harness verifies the app **shell** — every path that does *not*
 need a secret or a microphone. The live-AI paths are deliberately excluded and
 must still be checked manually with a real key. No "100% covered" claim is made.
+
+The acceptance tests push this as far as it can honestly go without a key: they
+verify the *deterministic* logic around each AI call (prompt assembly, card
+minting/scheduling/dedup, level progression, fragment joining) by stubbing the
+single Gemini call where one is unavoidable. What still genuinely needs a live
+Gemini key and **cannot** be asserted here: the actual quality of the spoken
+tutoring, real-world ASR accuracy of the live transcript, and whether Gemini's
+error/level JSON is correct for a real conversation.
 
 ## Files
 
