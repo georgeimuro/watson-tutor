@@ -658,6 +658,18 @@ async function main() {
       assert(!r.oooThrows, 'out-of-order fragments threw instead of degrading gracefully');
     });
 
+    await test('repeated adjacent fragments are kept, not swallowed (speech2 / redteam #2)', async () => {
+      // A bare frag.startsWith(prev) was true when frag===prev and silently dropped the
+      // repeat; cumulative now requires STRICTLY LONGER, so equal frames append.
+      const r = await acc.page.evaluate(() => {
+        const j = window.joinTranscriptionFragments;
+        return { jp: j(['そう', 'そう']), en: j(['no', ' no']), cumStill: j(['Je', 'Je vou', 'Je voudrais']) };
+      });
+      eq(r.jp, 'そうそう', 'repeated CJK token swallowed (cumulative branch hit on equal frames)');
+      eq(r.en, 'no no', 'repeated word swallowed');
+      eq(r.cumStill, 'Je voudrais', 'strictly-longer cumulative partials still collapse correctly');
+    });
+
     // ──────────────────────────────────────────────────────────────────────
     group('Stress (c-pair) — ux streak × delta transcript shape (turn counting)');
     await test('8 interleaved spoken turns → computeStudentSpeech counts 8 (not fragments)', async () => {
@@ -687,6 +699,23 @@ async function main() {
         return window.computeStudentSpeech().turns;
       });
       eq(turns, 1, 'one contiguous utterance should be one turn');
+    });
+
+    await test('spoken-seconds capture a turn\'s real span, not 0 (speech2 / redteam #3)', async () => {
+      // Merged fragments collapsed a turn to a single timestamp → 0 duration → spoken
+      // minutes undercounted. Records now carry endTime; computeStudentSpeech spans
+      // time→endTime. Deliver one turn's two fragments ~3.2s apart and require the span
+      // to register above the 2s floor (a collapsed/0-span turn would read exactly 2).
+      await acc.page.reload({ waitUntil: 'load' });
+      await acc.page.waitForTimeout(400);
+      await acc.page.evaluate(() => window.addTranscript('user', 'cuéntame', 'George'));
+      await acc.page.waitForTimeout(3200);
+      const seconds = await acc.page.evaluate(() => {
+        window.addTranscript('user', ' una historia larga', 'George'); // same turn, ~3.2s later
+        window.addTranscript('tutor', 'Claro.', 'Lorenzo');            // close the run
+        return window.computeStudentSpeech().seconds;
+      });
+      assert(seconds >= 3, `turn span undercounted: got ${seconds}s (floor is 2s; span should be ~3s)`);
     });
 
     await test('streak credits a day at ≥8 spoken turns, not below', async () => {
