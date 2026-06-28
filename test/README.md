@@ -82,7 +82,13 @@ following are out of scope by design — covering them would require a real
 Gemini API key and/or a microphone, which can't live in CI:
 
 - **Live voice conversation** — the Gemini Live WebSocket (`BidiGenerateContent`),
-  mic capture (`AudioWorklet`), and audio playback. No key, no mic, no test.
+  mic capture (`AudioWorklet`), and audio playback. There is an **opt-in** smoke
+  test that connects a real session headless (chromium fake-mic flags) and asserts
+  the in-session UI renders (status `Connected` + mic/end/timer controls, 0 errors).
+  It runs **only** with `WATSON_LIVE=1` and a local key at `~/watson-tutor/.gemini-key`
+  (rate-capped, read at runtime, never logged/committed); **skipped by default** so
+  the default suite stays key-free and CI-safe. What it does NOT judge: actual ASR
+  accuracy, audio quality, or conversation correctness — those still need a human ear.
 - **Audio-based session review** (`generateReview`) — needs recorded session
   audio + a Gemini key.
 - **Live per-turn annotation** (`analyzeAndAnnotate`) and **SRS enrichment**
