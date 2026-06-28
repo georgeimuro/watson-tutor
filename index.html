@@ -3549,6 +3549,13 @@
       padding-left: calc(12px + env(safe-area-inset-left, 0px));
       padding-right: calc(12px + env(safe-area-inset-right, 0px));
     }
+    /* Redteam residual: the @media(max-width:600px) rule lifts this inline-36px speaker
+       button to a 44px tap target in PORTRAIT only — a landscape phone (e.g. 844x390) has
+       width>600 so it stayed 36px. min-* wins over the inline width/height here too. */
+    .srs-card button[aria-label="Play pronunciation"] {
+      min-width: 44px;
+      min-height: 44px;
+    }
   }
 </style>
 </head>
