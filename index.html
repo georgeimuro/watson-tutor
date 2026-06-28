@@ -230,7 +230,7 @@
     --border-light: #3d352b;
     --text: #e8e0d4;
     --text2: #968c7c;
-    --text3: #8a7e72;
+    --text3: #988b7c;
     --amber: #c8943e;
     --amber-soft: rgba(200, 148, 62, 0.10);
     --amber-glow: rgba(200, 148, 62, 0.25);
@@ -3379,7 +3379,7 @@
 <div class="header">
   <div class="logo" onclick="goHome()" style="cursor:pointer;">Watson <span>Tutor</span></div>
   <div class="header-right">
-    <button class="case-board-mobile-toggle" id="cbMobileToggle" onclick="toggleCaseBoardMobile()">&#128270;</button>
+    <button class="case-board-mobile-toggle" id="cbMobileToggle" onclick="toggleCaseBoardMobile()" aria-label="Toggle case board" title="Case board">&#128270;</button>
     <button class="nav-btn" onclick="showProgress()">Progress</button>
     <div class="streak-badge cold" id="streakBadge">
       <svg viewBox="0 0 24 24" class="flame-svg" width="20" height="20">
@@ -3391,7 +3391,7 @@
       <span class="streak-num" id="streakNum"></span>
     </div>
     <div class="status-dot" id="statusDot" style="display:none;"></div>
-    <button class="settings-btn" onclick="openSettings()">&#9881;</button>
+    <button class="settings-btn" id="settingsBtn" onclick="openSettings()" aria-label="Settings" title="Settings">&#9881;</button>
   </div>
 </div>
 
@@ -3523,17 +3523,17 @@
   <div class="session-content">
     <div class="transcript" id="transcript"></div>
     <div class="cheat-sheet" id="cheatSheet">
-      <button class="cheat-close" onclick="toggleCheatSheet()">&times;</button>
+      <button class="cheat-close" onclick="toggleCheatSheet()" aria-label="Close words learned panel" title="Close">&times;</button>
       <h4>Words Learned</h4>
       <div id="cheatList"><span class="cheat-empty">Words will appear here as you learn them. Type "add [word] = [meaning]" to add manually.</span></div>
     </div>
   </div>
   <div class="controls">
     <div class="timer" id="timer">0:00</div>
-    <button class="cheat-btn" id="cheatBtn" onclick="toggleCheatSheet()" title="Cheat sheet">&#128209;</button>
-    <button class="cheat-btn" id="autoBreakBtn" onclick="toggleAutoBreakdown()" title="Auto-show word breakdown">&#25991;</button>
-    <button class="mic-btn listening" id="micBtn" onclick="toggleMic()">&#127908;</button>
-    <button class="end-btn" id="endBtn" onclick="endSession()" title="End session">&#9632;</button>
+    <button class="cheat-btn" id="cheatBtn" onclick="toggleCheatSheet()" title="Cheat sheet" aria-label="Cheat sheet">&#128209;</button>
+    <button class="cheat-btn" id="autoBreakBtn" onclick="toggleAutoBreakdown()" title="Auto-show word breakdown" aria-label="Auto-show word breakdown">&#25991;</button>
+    <button class="mic-btn listening" id="micBtn" onclick="toggleMic()" title="Toggle microphone (M)" aria-label="Toggle microphone">&#127908;</button>
+    <button class="end-btn" id="endBtn" onclick="endSession()" title="End session" aria-label="End session">&#9632;</button>
   </div>
   <div class="mode-switch" id="modeSwitch" onclick="toggleSessionMode()">
     <div class="mode-switch-track">
@@ -3552,7 +3552,7 @@
   <div class="review-body" id="reviewBody"></div>
   <div class="review-actions">
     <button class="btn btn-secondary" onclick="goHome()">Home</button>
-    <button class="btn btn-secondary" onclick="downloadSessionAudio()" title="Download session audio" style="font-size:10px;">&#127911;</button>
+    <button class="btn btn-secondary" onclick="downloadSessionAudio()" title="Download session audio" aria-label="Download session audio" style="font-size:10px;">&#127911;</button>
     <button class="btn btn-primary" onclick="showSrsReview()">Review Cards</button>
   </div>
 </div>
@@ -3589,8 +3589,8 @@
 
 <!-- Settings Modal -->
 <div class="modal-overlay" id="settingsModal">
-  <div class="modal">
-    <h3>Settings</h3>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <h3 id="settingsTitle">Settings</h3>
     <label>API Key</label>
     <input type="password" id="apiKeyInput" placeholder="AIza...">
     <p class="help-text">
@@ -3621,6 +3621,13 @@
       <label>Cloud Sync</label>
       <p id="syncStatus" class="help-text" style="margin-bottom:8px;">Not synced — data is local only</p>
       <button class="btn btn-secondary" id="syncBtn" onclick="firebaseSignIn()" style="width:100%;margin-bottom:8px;">Sign in with Google</button>
+    </div>
+
+    <!-- Privacy: wipe local data (key + watson_* entries) — for shared machines -->
+    <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border);">
+      <label>Privacy</label>
+      <p class="help-text" style="margin-bottom:8px;">Removes your API key and all Watson data stored in this browser. Use this on a shared computer.</p>
+      <button class="btn btn-secondary" id="clearDataBtn" onclick="clearLocalData()" style="width:100%;color:var(--red);border-color:var(--red);">Clear local data</button>
     </div>
     <div class="btn-row">
       <button class="btn btn-secondary" onclick="closeSettings()">Cancel</button>
@@ -4134,6 +4141,8 @@ function getLangLevel(lang) {
 function setLangLevel(lang, level) {
   localStorage.setItem('watson_level_' + lang, level);
 }
+// alpha (A4): element that opened the settings modal, so focus can be restored on close
+let settingsOpener = null;
 function openSettings() {
   const s = getSettings();
   document.getElementById('apiKeyInput').value = s.apiKey;
@@ -4143,10 +4152,52 @@ function openSettings() {
   // Load media preferences for currently selected language
   const mediaPrefs = selectedLang ? getMediaPreferences(selectedLang) : [];
   document.getElementById('mediaInput').value = mediaPrefs.join(', ');
+  // alpha (A4): remember opener for focus restore; default to the gear button
+  settingsOpener = (document.activeElement && document.activeElement !== document.body)
+    ? document.activeElement : document.getElementById('settingsBtn');
   document.getElementById('settingsModal').classList.add('active');
+  // alpha (A4): move focus into the dialog once it's displayed
+  requestAnimationFrame(() => { const f = document.getElementById('apiKeyInput'); if (f) f.focus(); });
   if (window.updateSyncUI) window.updateSyncUI();
 }
-function closeSettings() { document.getElementById('settingsModal').classList.remove('active'); }
+function closeSettings() {
+  document.getElementById('settingsModal').classList.remove('active');
+  // alpha (A4): restore focus to whatever opened the modal
+  if (settingsOpener && typeof settingsOpener.focus === 'function') settingsOpener.focus();
+  settingsOpener = null;
+}
+// alpha (A4): Tab focus-trap scoped to the settings dialog. NEW listener — coexists with
+// delta's document-level Esc/M handler (that one closes the modal; this one only cycles Tab).
+(function () {
+  const modal = document.getElementById('settingsModal');
+  if (!modal) return;
+  modal.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || !modal.classList.contains('active')) return;
+    const focusables = modal.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    );
+    const list = Array.prototype.filter.call(focusables, (el) => el.offsetParent !== null);
+    if (!list.length) return;
+    const first = list[0], last = list[list.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+})();
+
+// alpha (S4): wipe the API key + every watson_* localStorage entry. Privacy hygiene for shared machines.
+function clearLocalData() {
+  if (!confirm('Clear all Watson data from this browser?\n\nThis removes your API key, name, progress, and saved cards. It cannot be undone.')) return;
+  const keys = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && k.indexOf('watson_') === 0) keys.push(k);
+  }
+  keys.forEach((k) => localStorage.removeItem(k));
+  // Reflect the cleared state in the open settings form so the wipe is visible
+  ['apiKeyInput', 'nameInput', 'mediaInput'].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ''; });
+  showToast('Local data cleared', 'success');
+}
+
 function saveSettings() {
   const key = document.getElementById('apiKeyInput').value.trim();
   const name = document.getElementById('nameInput').value.trim();
