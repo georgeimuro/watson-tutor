@@ -137,9 +137,9 @@
     try {
       const remote = JSON.parse(remoteStr || '[]');
       const local = JSON.parse(localStorage.getItem('watson_sessions') || '[]');
-      const seen = new Set(local.map(s => s.date + '|' + (s.lang || '')));
+      const seen = new Set(local.map(s => s.date + '|' + (s.language || '')));
       for (const s of remote) {
-        if (!seen.has(s.date + '|' + (s.lang || ''))) local.push(s);
+        if (!seen.has(s.date + '|' + (s.language || ''))) local.push(s);
       }
       local.sort((a, b) => new Date(b.date) - new Date(a.date));
       localStorage.setItem('watson_sessions', JSON.stringify(local));
@@ -4989,6 +4989,8 @@ async function endSession() {
 
   // Save session record for progress tracking
   saveSessionRecord(selectedLang, elapsed, LANGS[selectedLang].name);
+  // Advance weekly/monthly analysis cadence — independent of SRS enrichment success
+  advanceAnalysisCadence(selectedLang);
   // Check for Elementary rank achievement
   setTimeout(() => checkElementaryRank(), 1000);
 
@@ -5997,8 +5999,9 @@ function updateLangCards() {
 // ── Gamification: Evidence Board (Achievements) ──
 function getAchievements() {
   const records = JSON.parse(localStorage.getItem('watson_sessions') || '[]');
-  const stats = getSessionStats();
-  if (!stats) return [];
+  // Brand-new users (0 sessions) get a zero-stats object instead of bailing with [],
+  // so the Evidence Board still renders all tiles as locked "???" placeholders.
+  const stats = getSessionStats() || { totalSessions: 0, totalMinutes: 0, streak: 0, byLang: {}, recent: [] };
 
   // Total words
   let totalWords = 0;
@@ -6442,6 +6445,7 @@ function initLearningProfile(lang) {
     gapHistory: [],
     errorTrend: [],
     sessionsAnalyzed: 0,
+    sessionsCompleted: 0,
     lastWeeklyReview: null,
     lastMonthlyReview: null,
     weeklyInsight: '',
@@ -6472,6 +6476,25 @@ function getLangProfile(lang) {
   const profile = getLearningProfile();
   if (!profile[lang]) profile[lang] = initLearningProfile(lang);
   return { profile, langProfile: profile[lang] };
+}
+
+// Advance the weekly/monthly analysis cadence on every completed session, independent
+// of SRS enrichment. Enrichment can be skipped (no new cards) or fail (quota/network/
+// unparseable JSON); the rolling insight schedule must still progress. Counts via
+// sessionsCompleted (decoupled from sessionsAnalyzed, which only tracks successful gap
+// updates and drives weakness aging).
+function advanceAnalysisCadence(lang) {
+  const { profile, langProfile } = getLangProfile(lang);
+  langProfile.sessionsCompleted = (langProfile.sessionsCompleted || 0) + 1;
+  saveLearningProfile(profile);
+  const apiKey = getSettings().apiKey;
+  if (!apiKey) return; // count even without a key; analysis calls need one
+  if (langProfile.sessionsCompleted % 7 === 0) {
+    runWeeklyAnalysis(lang, apiKey).catch(e => console.warn('Weekly analysis:', e));
+  }
+  if (langProfile.sessionsCompleted % 30 === 0) {
+    runMonthlyAnalysis(lang, apiKey).catch(e => console.warn('Monthly analysis:', e));
+  }
 }
 
 function updateLearningProfileFromGap(lang, gapAnalysis, newCards) {
@@ -6679,18 +6702,11 @@ Return ONLY valid JSON, no markdown.`;
           allCards[idx].source = 'enriched';
         }
       }
-      // Update learning profile with gap analysis
+      // Update learning profile with gap analysis. Weekly/monthly cadence is driven
+      // separately by advanceAnalysisCadence() in endSession so it can't be stalled by
+      // enrichment being skipped or failing.
       if (enrichment.gap_analysis) {
-        const { langProfile } = updateLearningProfileFromGap(lang, enrichment.gap_analysis, newCards);
-
-        // Weekly analysis every 7 sessions
-        if (langProfile.sessionsAnalyzed > 0 && langProfile.sessionsAnalyzed % 7 === 0) {
-          runWeeklyAnalysis(lang, settings.apiKey).catch(e => console.warn('Weekly analysis:', e));
-        }
-        // Monthly analysis every 30 sessions
-        if (langProfile.sessionsAnalyzed > 0 && langProfile.sessionsAnalyzed % 30 === 0) {
-          runMonthlyAnalysis(lang, settings.apiKey).catch(e => console.warn('Monthly analysis:', e));
-        }
+        updateLearningProfileFromGap(lang, enrichment.gap_analysis, newCards);
       }
       saveSrsCards(allCards);
     }
