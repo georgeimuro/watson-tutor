@@ -939,6 +939,77 @@ async function main() {
     });
 
     // ════════════════════════════════════════════════════════════════════════
+    // FUNCTIONAL CONTENT — the geometry gate (overflow/tap/font) passes a polished
+    // rectangle with NOTHING in it. These assert each surface actually RENDERS —
+    // real content when seeded, a non-blank empty-state message when fresh — in BOTH
+    // states. Fail if a content container is whitespace-only. (Caught: the Cards tab
+    // rendering blank because showSrsReview() early-returns when no cards are due.)
+    group('Functional content — Case Board / Review Cards / Stats render (empty + seeded)');
+    const FUNC_EMPTY = () => {
+      localStorage.setItem('watson_native_lang', 'en');
+      localStorage.setItem('watson_selected_langs', JSON.stringify(['es']));
+    };
+    const FUNC_SEEDED = () => {
+      localStorage.setItem('watson_native_lang', 'en');
+      localStorage.setItem('watson_selected_langs', JSON.stringify(['es']));
+      const today = new Date().toISOString();
+      localStorage.setItem('watson_sessions', JSON.stringify([
+        { language: 'spanish', date: today, duration_seconds: 600, student_turns: 8, student_seconds: 200 }
+      ]));
+      localStorage.setItem('watson_srs_cards', JSON.stringify([
+        { word: 'hola', lang: 'spanish', meaning: 'hello', context: 'Hola amigo.', source: 'session',
+          stability: 2, difficulty: 5, due: '2020-01-01', reps: 0, lapses: 0 },
+        { word: 'la araña', correct: 'la araña', said: 'el araña', why: 'feminine', meaning: 'feminine',
+          lang: 'spanish', source: 'error', cardMode: 'produce', stability: 3, difficulty: 5,
+          due: '2020-01-01', reps: 0, lapses: 0 }
+      ]));
+      localStorage.setItem('watson_learning_profile', JSON.stringify({
+        spanish: { currentLevel: 'resident', currentUnit: 0, weaknesses: [], strengths: [], gapHistory: [], errorTrend: [], sessionsAnalyzed: 1 }
+      }));
+    };
+    // Drive each surface and capture the trimmed text of its content container.
+    async function functionalSnapshot(seed) {
+      const context = await browser.newContext();
+      await context.addInitScript(seed);
+      const page = await context.newPage();
+      await page.goto(BASE(port), { waitUntil: 'load' });
+      await page.waitForTimeout(800);
+      const snap = await page.evaluate(() => {
+        const txt = id => { const el = document.getElementById(id); return el ? el.textContent.replace(/\s+/g, ' ').trim() : '(missing)'; };
+        const caseBoard = txt('caseBoardContent');                 // rendered on home load
+        if (window.switchTab) window.switchTab('cards');           // → review cards view
+        const cardsActive = document.getElementById('reviewCardsScreen').classList.contains('active');
+        const srsBody = txt('srsBody');
+        if (window.switchTab) window.switchTab('stats');           // → progress/stats
+        const progressBody = txt('progressBody');
+        return { caseBoard, cardsActive, srsBody, progressBody };
+      });
+      await context.close();
+      return snap;
+    }
+    const fnEmpty = await functionalSnapshot(FUNC_EMPTY);
+    const fnSeed = await functionalSnapshot(FUNC_SEEDED);
+
+    await test('Case Board renders content (empty → message, seeded → real cases)', () => {
+      assert(fnEmpty.caseBoard.length > 0, 'Case Board is blank in the empty state (no empty-state message)');
+      assert(fnSeed.caseBoard.length > 0, 'Case Board is blank when seeded');
+      assert(!/^no cases yet/i.test(fnSeed.caseBoard), `seeded Case Board still shows the empty-state: "${fnSeed.caseBoard.slice(0, 40)}"`);
+    });
+
+    await test('Review Cards view renders content (empty → non-blank state, seeded → a card)', () => {
+      assert(fnEmpty.srsBody.length > 0,
+        'Review Cards view is WHITESPACE-ONLY in the empty state — a polished rectangle with no content (showSrsReview early-returns with no empty-state)');
+      assert(fnSeed.srsBody.length > 0, 'Review Cards view is blank even when cards are due');
+      assert(/araña|hola|spanish/i.test(fnSeed.srsBody), `seeded Review Cards did not render a card: "${fnSeed.srsBody.slice(0, 40)}"`);
+    });
+
+    await test('Stats/Progress renders content (empty → message, seeded → real stats)', () => {
+      assert(fnEmpty.progressBody.length > 0, 'Stats view is blank in the empty state (no empty-state message)');
+      assert(fnSeed.progressBody.length > 0, 'Stats view is blank when seeded');
+      assert(/session|streak|minute/i.test(fnSeed.progressBody), `seeded Stats did not render real stats: "${fnSeed.progressBody.slice(0, 40)}"`);
+    });
+
+    // ════════════════════════════════════════════════════════════════════════
     // MOBILE VIEWPORT (390×844, iPhone-12-class). Per major screen assert:
     //   (a) no horizontal overflow  (b) every visible tap target ≥44px
     //   (c) 0 console / page errors
