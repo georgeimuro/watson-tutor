@@ -372,23 +372,22 @@ async function main() {
     });
 
     await test('[RED until alpha tutor-fix-cefr] level advances past Newcomer after progression', async () => {
-      // alpha contract: advanceProgress(lang) advances one curriculum UNIT per
-      // completed session (idempotent per watson_sessions count → push a session
-      // before each call); a mastery accelerator (mastered >= (units+1)*5) makes
-      // each unit need only 1 session. Seeding 6 mastered cards → 4 calls clear
-      // newcomer's 4 units → getUserLevel === 'traveler'.
+      // alpha contract: advanceProgress(lang) advances ONE curriculum unit per
+      // completed session and is idempotent per watson_sessions count (keyed on the
+      // lang's session length) — so a FRESH session must be pushed before EACH call.
+      // Leaving 'newcomer' requires all 4 units cleared; pure progression is 2
+      // sessions/unit → 8 calls → 'traveler' (alpha's recipe B, no mastery needed).
       const r = await acc.page.evaluate(() => {
+        localStorage.removeItem('watson_srs_cards');
         localStorage.setItem('watson_learning_profile', JSON.stringify({
           spanish: { currentLevel: 'newcomer', currentUnit: 0, weaknesses: [], strengths: [],
             gapHistory: [], errorTrend: [], sessionsAnalyzed: 0 }
         }));
-        localStorage.setItem('watson_srs_cards', JSON.stringify(
-          Array.from({ length: 6 }, (_, i) => ({ word: 'w' + i, lang: 'spanish', stability: 20, lapses: 0 }))));
         if (typeof window.advanceProgress !== 'function')
           return { advanced: false, reason: 'no advanceProgress entrypoint exposed' };
         const sess = [];
-        for (let n = 0; n < 4; n++) {
-          sess.push({ language: 'spanish' });
+        for (let n = 0; n < 8; n++) {
+          sess.push({ language: 'spanish' });               // fresh session count each call
           localStorage.setItem('watson_sessions', JSON.stringify(sess));
           window.advanceProgress('spanish');
         }
@@ -462,16 +461,26 @@ async function main() {
     // ──────────────────────────────────────────────────────────────────────
     group('Headline claim 5 — transcription integrity');
     await test('[RED until delta tutor-fix-speech] partial+final fragments join to clean user text', async () => {
+      // delta contract: window.joinTranscriptionFragments(frames) -> string, the same
+      // primitive the live ws path (addTranscript + currentTutorTurn) routes through.
+      // Gemini 2.5 Live emits INCREMENTAL fragments (not cumulative); the helper also
+      // detects cumulative growing-partials (startsWith → replace) for robustness.
       const r = await acc.page.evaluate(() => {
         if (typeof window.joinTranscriptionFragments !== 'function')
           return { ok: false, reason: 'no joinTranscriptionFragments entrypoint exposed' };
-        const a = window.joinTranscriptionFragments(['Je', 'Je vou', 'Je voudrais', 'Je voudrais un café']);
-        const b = window.joinTranscriptionFragments(['', '  ']);
-        return { ok: true, a, b };
+        return {
+          ok: true,
+          incremental: window.joinTranscriptionFragments([' I', ' went', ' to', ' the', ' sto', 're']),
+          cumulative: window.joinTranscriptionFragments(['Je', 'Je vou', 'Je voudrais', 'Je voudrais un café']),
+          jp: window.joinTranscriptionFragments(['今', '日', 'は']),
+          empty: window.joinTranscriptionFragments(['', '  ']),
+        };
       });
       assert(r.ok, `${r.reason}. delta lane: expose joinTranscriptionFragments(frames).`);
-      eq(r.a, 'Je voudrais un café', 'growing partials not joined to the clean final string');
-      eq(r.b, '', 'empty/garbled fragments should yield empty text (card/feedback path must not consume it)');
+      eq(r.incremental, 'I went to the store', 'incremental Live fragments not joined cleanly');
+      eq(r.cumulative, 'Je voudrais un café', 'cumulative growing-partials not de-duplicated to the final string');
+      eq(r.jp, '今日は', 'no-space (JP) fragments must concatenate without inserted spaces');
+      eq(r.empty, '', 'empty/garbled fragments should yield empty text (card/feedback path must not consume it)');
     });
 
     await test('review payload excludes the noisy live text transcript (source-level guard)', () => {
