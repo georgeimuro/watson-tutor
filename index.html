@@ -5115,6 +5115,19 @@ ${convoText}`;
       document.getElementById('reviewBody').appendChild(cardNote);
     }
 
+    // Error cards — the keystone: SRS the learner's OWN corrected mistakes from
+    // the debrief. Background (the session is over); appends a note when it lands.
+    generateErrorCardsFromReview(reviewMarkdown, selectedLang).then(errCards => {
+      if (!errCards || errCards.length === 0) return;
+      const reviewBody = document.getElementById('reviewBody');
+      if (!reviewBody) return;
+      const errNote = document.createElement('div');
+      errNote.style.cssText = 'margin-top:8px;padding:12px 16px;background:var(--surface2);border:1px solid var(--amber);border-radius:4px;font-family:var(--mono);font-size:12px;color:var(--text2);';
+      errNote.innerHTML = `&#127919; ${errCards.length} error card${errCards.length !== 1 ? 's' : ''} from your mistakes — practice saying them correctly.`;
+      reviewBody.appendChild(errNote);
+      updateSrsHomeButton();
+    }).catch(e => console.warn('Error cards:', e));
+
     // Pitch accent analysis now included in audio-based review for all languages
   } catch (e) {
     clearTimeout(timeoutId);
@@ -6853,7 +6866,9 @@ async function healBareSrsCards() {
   const last = +(localStorage.getItem(SRS_HEAL_GATE_KEY) || 0);
   if (Date.now() - last < SRS_HEAL_MIN_INTERVAL_MS) return;       // quota guard
 
-  const bare = getSrsCards().filter(c => srsCardIsBare(c) && (c.enrichTries || 0) < SRS_ENRICH_MAX_TRIES);
+  // Error cards carry said/correct/why instead of etymology/mnemonic — they are
+  // intentionally "bare" by the vocab definition, so never enqueue them for vocab enrichment.
+  const bare = getSrsCards().filter(c => c.source !== 'error' && srsCardIsBare(c) && (c.enrichTries || 0) < SRS_ENRICH_MAX_TRIES);
   if (bare.length === 0) return;
 
   // enrichSrsCards is per-language; heal the language with the most bare cards first.
@@ -6867,6 +6882,91 @@ async function healBareSrsCards() {
   if (ok) console.info(`SRS self-heal: re-enriched up to ${batch.length} bare ${lang} card(s)`);
 }
 
+// ── Error Cards: SRS the learner's OWN corrected mistakes ───────────────────
+// The keystone of the SPEAK→CORRECT→SRS→RETAIN loop. The audio debrief already
+// diagnoses every mistake (said vs correct + why) — and then the old flow threw
+// it away, carding only tutor-taught vocab in recognition direction. This runs a
+// JSON-extraction pass over the debrief (mirrors enrichSrsCards: same model, JSON
+// mode, the srsGeminiWithRetry backoff) and mints `source:'error'` cards that
+// review the learner's actual errors in PRODUCTION direction (see renderSrsCard).
+
+// Normalize a target phrase for dedup: strip markdown emphasis / quotes / spacing.
+function srsNormErr(s) {
+  return String(s || '').replace(/[*_"'«»“”]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+// Extract mistakes from a session debrief and mint error cards. Background, off
+// the hot path (the session has already ended). Returns the newly minted cards.
+async function generateErrorCardsFromReview(reviewText, lang) {
+  if (!reviewText) return [];
+  const settings = getSettings();
+  if (!settings.apiKey) return [];
+
+  const prompt = `You are a language-learning coach. From this ${lang} session debrief, extract every concrete mistake the student actually produced — what they SAID wrong, the CORRECT form, and a one-sentence WHY. Look at the "Mistakes made" section and any other corrections. Ignore vocabulary lists, pronunciation tips, and praise.
+
+Debrief:
+${reviewText.slice(0, 4000)}
+
+Return ONLY valid JSON, no markdown:
+{ "errors": [ { "said": "<what the student said, in ${lang}>", "correct": "<the correct form, in ${lang}>", "why": "<one short sentence explaining the fix>", "type": "<grammar|gender|particle|word-choice|conjugation|other>" } ] }
+If there are no real mistakes, return { "errors": [] }.`;
+
+  let data;
+  try {
+    data = await srsGeminiWithRetry(prompt, settings.apiKey);
+  } catch (e) {
+    console.warn('Error-card extraction failed:', e && e.message);
+    return [];
+  }
+
+  const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  let parsed;
+  try { parsed = JSON.parse(text); }
+  catch (e) { const m = text.match(/\{[\s\S]*\}/); if (m) { try { parsed = JSON.parse(m[0]); } catch (_) { /* fall through */ } } }
+  if (!parsed || !Array.isArray(parsed.errors)) {
+    console.warn('Error-card extraction: unparseable response');
+    return [];
+  }
+
+  const cards = getSrsCards();
+  // Dedup against existing error cards (same normalized correct form, same language)
+  // so a recurring mistake doesn't mint a fresh card every session.
+  const seen = new Set(cards.filter(c => c.source === 'error' && c.lang === lang).map(c => srsNormErr(c.correct)));
+  const today = new Date().toISOString().slice(0, 10);
+  const created = new Date().toISOString();
+  const minted = [];
+
+  for (const e of parsed.errors) {
+    const correct = String(e.correct || '').trim();
+    if (!correct) continue;
+    const key = srsNormErr(correct);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const card = {
+      word: correct,                       // the target to PRODUCE — reuses the .word slot + TTS
+      said: String(e.said || '').trim(),
+      correct,
+      why: String(e.why || '').trim(),
+      errorType: String(e.type || '').trim(),
+      meaning: String(e.why || '').trim(), // back-of-card explanation (reuses the meaning slot)
+      reading: '', romaji: '', context: '',
+      lang,
+      source: 'error',
+      cardMode: 'produce',                 // error cards default to production direction
+      stability: fsrsInitStability(3),
+      difficulty: fsrsInitDifficulty(3),
+      due: today, reps: 0, lapses: 0, lastReview: null,
+      etymology: '', mnemonic: '', enrichTries: 0,
+      created,
+    };
+    minted.push(card);
+    cards.push(card);
+  }
+
+  if (minted.length > 0) saveSrsCards(cards);
+  return minted;
+}
+
 // ── SRS Review UI ──
 
 let srsReviewQueue = [];
@@ -6877,7 +6977,11 @@ function showSrsReview() {
   const due = getDueCards();
   if (due.length === 0) return;
 
-  srsReviewQueue = due.sort(() => Math.random() - 0.5); // shuffle
+  // Error cards first (the learner's own mistakes are the highest-value review),
+  // then vocab — each group shuffled.
+  const shuffle = a => a.sort(() => Math.random() - 0.5);
+  srsReviewQueue = shuffle(due.filter(c => c.source === 'error'))
+    .concat(shuffle(due.filter(c => c.source !== 'error')));
   srsReviewIdx = 0;
   srsSessionStats = { reviewed: 0, forgot: 0, hard: 0, good: 0, easy: 0 };
 
@@ -6914,25 +7018,67 @@ function renderSrsCard() {
     intervals[rating] = fsrsPreview(card, rating, previewNow).intervalDays;
   }
 
-  const langNames = { spanish: 'Spanish', japanese: 'Japanese', arabic: 'Arabic', russian: 'Russian' };
+  const langNames = { spanish: 'Spanish', japanese: 'Japanese', arabic: 'Arabic', russian: 'Russian',
+    korean: 'Korean', french: 'French', english: 'English', chinese: 'Chinese' };
   const langLabel = langNames[card.lang] || card.lang;
 
-  // Front of card
-  body.innerHTML = `
-    <div class="srs-card" id="srsCardInner">
-      <div class="srs-card-lang">${langLabel}</div>
-      <div class="srs-card-word">${card.word}</div>
-      <button onclick="speakWord('${card.word.replace(/'/g, "\\'")}', '${card.lang}')" style="background:none;border:1px solid var(--border);border-radius:50%;width:36px;height:36px;cursor:pointer;color:var(--amber);font-size:16px;margin:8px auto;">&#128264;</button>
+  // Direction. Production (Pimsleur "anticipate then reveal" / Swain pushed output)
+  // is the speaking modality: prompt now, target hidden until reveal. It's the
+  // DEFAULT for error cards, and opt-in for vocab via card.cardMode === 'produce'.
+  const isError = card.source === 'error';
+  const produce = card.cardMode === 'produce' || isError;
+  const target = String(isError ? (card.correct || card.word) : card.word);
+  const speakerBtn = `<button onclick="speakWord('${target.replace(/'/g, "\\'")}', '${card.lang}')" style="background:none;border:1px solid var(--border);border-radius:50%;width:36px;height:36px;cursor:pointer;color:var(--amber);font-size:16px;margin:8px auto;" aria-label="Play pronunciation">&#128264;</button>`;
+
+  let frontHtml, backHtml;
+  if (produce) {
+    // Front = the cue to produce against; the target stays hidden so the learner
+    // must say it from memory before revealing.
+    const tag = isError
+      ? '<div class="srs-card-lang" style="color:var(--amber);">&#127919; Fix your mistake</div>'
+      : '<div class="srs-card-lang" style="color:var(--text3);">Say it aloud</div>';
+    frontHtml = isError
+      ? `${tag}
+         <div class="srs-card-meaning">You said: <span style="color:var(--red, #d98a8a);">“${escapeHtml(card.said || '…')}”</span></div>
+         <div class="srs-card-context">Say it correctly aloud, then reveal.</div>`
+      : `${tag}
+         <div class="srs-card-word" style="font-size:1.4rem;">${escapeHtml(card.meaning)}</div>
+         <div class="srs-card-context">Say it in ${langLabel} aloud, then reveal.</div>`;
+    const backInner = isError
+      ? `<div class="srs-card-word">${escapeHtml(target)}</div>
+         ${speakerBtn}
+         ${card.reading ? `<div class="srs-card-reading">${escapeHtml(card.reading)}</div>` : ''}
+         ${card.romaji ? `<div class="srs-card-romaji">${escapeHtml(card.romaji)}</div>` : ''}
+         ${card.why ? `<div class="srs-card-context">${escapeHtml(card.why)}</div>` : ''}`
+      : `<div class="srs-card-word">${escapeHtml(target)}</div>
+         ${speakerBtn}
+         ${card.reading ? `<div class="srs-card-reading">${escapeHtml(card.reading)}</div>` : ''}
+         ${card.romaji ? `<div class="srs-card-romaji">${escapeHtml(card.romaji)}</div>` : ''}
+         ${card.context ? `<div class="srs-card-context">"${escapeHtml(card.context)}"</div>` : ''}
+         ${card.etymology ? `<div class="srs-card-etymology">Etymology: ${escapeHtml(card.etymology)}</div>` : ''}
+         ${card.mnemonic ? `<div class="srs-card-mnemonic">Mnemonic: ${escapeHtml(card.mnemonic)}</div>` : ''}`;
+    backHtml = `<div id="srsCardBack" style="display:none;"><div class="srs-card-divider"></div>${backInner}</div>`;
+  } else {
+    // Recognition direction (vocab default): word now, meaning on reveal.
+    frontHtml = `<div class="srs-card-word">${card.word}</div>
+      ${speakerBtn}
       ${card.reading ? `<div class="srs-card-reading">${card.reading}</div>` : ''}
-      ${card.romaji ? `<div class="srs-card-romaji">${card.romaji}</div>` : ''}
-      <div id="srsCardBack" style="display:none;">
+      ${card.romaji ? `<div class="srs-card-romaji">${card.romaji}</div>` : ''}`;
+    backHtml = `<div id="srsCardBack" style="display:none;">
         <div class="srs-card-divider"></div>
         <div class="srs-card-meaning">${escapeHtml(card.meaning)}</div>
         ${card.context ? `<div class="srs-card-context">"${escapeHtml(card.context)}"</div>` : ''}
         ${card.etymology ? `<div class="srs-card-etymology">Etymology: ${escapeHtml(card.etymology)}</div>` : ''}
         ${card.mnemonic ? `<div class="srs-card-mnemonic">Mnemonic: ${escapeHtml(card.mnemonic)}</div>` : ''}
-      </div>
-      <button class="srs-show-btn" id="srsShowBtn" onclick="srsShowAnswer()">Show Answer <span style="opacity:0.4;font-size:11px;">(space)</span></button>
+      </div>`;
+  }
+
+  body.innerHTML = `
+    <div class="srs-card" id="srsCardInner">
+      <div class="srs-card-lang">${langLabel}</div>
+      ${frontHtml}
+      ${backHtml}
+      <button class="srs-show-btn" id="srsShowBtn" onclick="srsShowAnswer()">${produce ? 'Reveal' : 'Show Answer'} <span style="opacity:0.4;font-size:11px;">(space)</span></button>
       <div class="srs-rating-btns" id="srsRatingBtns" style="display:none;">
         <button class="srs-rating-btn forgot" onclick="srsRate(1)"><span style="opacity:0.5;font-size:10px;">1</span> Forgot<span class="rating-days">${formatInterval(intervals[1])}</span></button>
         <button class="srs-rating-btn hard" onclick="srsRate(2)"><span style="opacity:0.5;font-size:10px;">2</span> Hard<span class="rating-days">${formatInterval(intervals[2])}</span></button>
@@ -6943,7 +7089,7 @@ function renderSrsCard() {
   `;
 
   // Note: auto-play blocked by browsers until user interaction
-  // Audio plays when user clicks the speaker button or Show Answer
+  // Audio plays when user clicks the speaker button or Reveal
 }
 
 function escapeHtml(str) {
