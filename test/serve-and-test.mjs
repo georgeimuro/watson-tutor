@@ -371,7 +371,7 @@ async function main() {
       assert(!prompt.includes('Newcomer'), 'prompt still mentions Newcomer at a high level');
     });
 
-    await test('[RED until alpha tutor-fix-cefr] level advances past Newcomer after progression', async () => {
+    await test('[via alpha tutor-fix-cefr] level advances past Newcomer after progression', async () => {
       // alpha contract: advanceProgress(lang) advances ONE curriculum unit per
       // completed session and is idempotent per watson_sessions count (keyed on the
       // lang's session length) — so a FRESH session must be pushed before EACH call.
@@ -428,7 +428,7 @@ async function main() {
     group('Headline claim 4 — mints error cards from review mistakes');
     const synthReview = readFileSync(
       resolve(REPO, 'test/watson_spanish_review_2026-06-28_synthetic.md'), 'utf8');
-    await test('[RED until bravo tutor-r5-srs-scheduler] error cards: source:error, produce-direction, scheduled + deduped', async () => {
+    await test('[via bravo tutor-r5-srs-scheduler] error cards: source:error, produce-direction, scheduled + deduped', async () => {
       // bravo contract: generateErrorCardsFromReview(reviewText, lang) is ASYNC and
       // sends the debrief to Gemini (srsGeminiWithRetry, JSON {errors:[...]}). The LLM
       // call can't run in CI, so we stub srsGeminiWithRetry + set a fake key — exactly
@@ -460,7 +460,7 @@ async function main() {
 
     // ──────────────────────────────────────────────────────────────────────
     group('Headline claim 5 — transcription integrity');
-    await test('[RED until delta tutor-fix-speech] partial+final fragments join to clean user text', async () => {
+    await test('[via delta tutor-fix-speech] partial+final fragments join to clean user text', async () => {
       // delta contract: window.joinTranscriptionFragments(frames) -> string, the same
       // primitive the live ws path (addTranscript + currentTutorTurn) routes through.
       // Gemini 2.5 Live emits INCREMENTAL fragments (not cumulative); the helper also
@@ -487,6 +487,372 @@ async function main() {
       const src = readFileSync(resolve(REPO, 'index.html'), 'utf8');
       assert(/DO NOT include the text transcript/i.test(src),
         'the review prompt no longer guards against feeding the buggy Live API transcript');
+    });
+
+    // ════════════════════════════════════════════════════════════════════════
+    // ADVERSARIAL STRESS — malformed / empty / boundary / out-of-order inputs,
+    // NOT happy paths. Per Sherloque's stress mandate: a lane is only integrated
+    // if it survives this. Each probe drives the real merged function in-page.
+    // (All green only on the integrated branch where the lane functions exist.)
+    group('Stress (a) — CEFR engine (alpha): mappings, clamp, promote-only, native threading');
+
+    await test('all four assessment tiers map onto the 8-level ladder', async () => {
+      const r = await acc.page.evaluate(() => {
+        if (typeof window.applyAssessedLevel !== 'function') throw new Error('applyAssessedLevel missing');
+        const want = { beginner: 'newcomer', intermediate: 'resident', heritage: 'storyteller', advanced: 'debater' };
+        const got = {};
+        for (const tier of Object.keys(want)) {
+          localStorage.removeItem('watson_learning_profile');           // fresh floor each tier
+          window.applyAssessedLevel('spanish', tier);
+          got[tier] = window.getUserLevel('spanish');
+        }
+        return { want, got };
+      });
+      for (const tier of Object.keys(r.want)) eq(r.got[tier], r.want[tier], `assessment "${tier}"`);
+    });
+
+    await test('applyAssessedLevel is promote-only (never demotes)', async () => {
+      const lvl = await acc.page.evaluate(() => {
+        localStorage.removeItem('watson_learning_profile');
+        window.applyAssessedLevel('spanish', 'advanced');   // → debater
+        window.applyAssessedLevel('spanish', 'beginner');   // must NOT drop to newcomer
+        return window.getUserLevel('spanish');
+      });
+      eq(lvl, 'debater', 'a later low assessment must not demote the student');
+    });
+
+    await test('advanceProgress clamps at the top of the ladder (no overflow)', async () => {
+      const r = await acc.page.evaluate(() => {
+        localStorage.setItem('watson_learning_profile', JSON.stringify({
+          spanish: { currentLevel: 'confidant', currentUnit: 3, weaknesses: [], strengths: [],
+            gapHistory: [], errorTrend: [], sessionsAnalyzed: 0 }
+        }));
+        const sess = [];
+        for (let n = 0; n < 20; n++) {                       // hammer past the end
+          sess.push({ language: 'spanish' });
+          localStorage.setItem('watson_sessions', JSON.stringify(sess));
+          window.advanceProgress('spanish');
+        }
+        return window.getUserLevel('spanish');
+      });
+      eq(r, 'confidant', 'level overflowed past the top of LEVEL_ORDER');
+    });
+
+    await test('deep progression stays on a valid rung (no corruption over many sessions)', async () => {
+      const r = await acc.page.evaluate(() => {
+        const LEVELS = ['newcomer','traveler','local','resident','storyteller','debater','insider','confidant'];
+        localStorage.removeItem('watson_learning_profile');
+        localStorage.setItem('watson_learning_profile', JSON.stringify({
+          russian: { currentLevel: 'newcomer', currentUnit: 0, weaknesses: [], strengths: [],
+            gapHistory: [], errorTrend: [], sessionsAnalyzed: 0 }
+        }));
+        const sess = [];
+        for (let n = 0; n < 80; n++) {
+          sess.push({ language: 'russian' });
+          localStorage.setItem('watson_sessions', JSON.stringify(sess));
+          window.advanceProgress('russian');
+        }
+        const lvl = window.getUserLevel('russian');
+        return { lvl, valid: LEVELS.includes(lvl), advanced: lvl !== 'newcomer' };
+      });
+      assert(r.valid, `level corrupted to "${r.lvl}"`);
+      assert(r.advanced, 'level never advanced over 80 sessions');
+    });
+
+    await test('non-English native language is threaded into the lesson prompt', async () => {
+      const prompt = await acc.page.evaluate(() => {
+        localStorage.setItem('watson_native_lang', 'es');   // Spanish native
+        localStorage.setItem('watson_sessions', JSON.stringify([{ language: 'french' }]));
+        return window.buildLessonPrompt('french', { name: 'George' });
+      });
+      assert(/native language is Spanish/i.test(prompt), `native language not threaded: ${prompt.slice(0, 80)}…`);
+      assert(/in Spanish/i.test(prompt), 'translations not directed to the native language');
+    });
+
+    // ──────────────────────────────────────────────────────────────────────
+    group('Stress (b) — error cards (bravo): empty/malformed/no-key, dedup, produce order');
+    const errStub = (errorsArrOrRaw) => `
+      localStorage.setItem('watson_api_key','test');
+      window.srsGeminiWithRetry = async () => ({ candidates: [{ content: { parts: [{ text:
+        ${typeof errorsArrOrRaw === 'string' ? JSON.stringify(errorsArrOrRaw) : `JSON.stringify({ errors: ${JSON.stringify(errorsArrOrRaw)} })`} }] } }] });`;
+
+    await test('empty review text and missing key mint nothing (guards)', async () => {
+      const r = await acc.page.evaluate(async () => {
+        localStorage.removeItem('watson_srs_cards');
+        localStorage.setItem('watson_api_key', 'test');
+        window.srsGeminiWithRetry = async () => ({ candidates: [{ content: { parts: [{ text: '{"errors":[]}' }] } }] });
+        const a = (await window.generateErrorCardsFromReview('', 'spanish')) || [];
+        localStorage.removeItem('watson_api_key');
+        const b = (await window.generateErrorCardsFromReview('## Mistakes made\n- x', 'spanish')) || [];
+        return { a: a.length, b: b.length };
+      });
+      eq(r.a, 0, 'empty review should mint 0');
+      eq(r.b, 0, 'no API key should mint 0');
+    });
+
+    await test('malformed LLM JSON is tolerated (0 cards, no throw)', async () => {
+      const r = await acc.page.evaluate(async (stub) => {
+        localStorage.removeItem('watson_srs_cards');
+        eval(stub);                                          // garbage, non-JSON
+        let threw = false, n = 0;
+        try { n = ((await window.generateErrorCardsFromReview('## Mistakes made\n- y', 'spanish')) || []).length; }
+        catch (e) { threw = true; }
+        return { threw, n, errCards: window.getSrsCards().filter(c => c.source === 'error').length };
+      }, errStub('this is not json at all {oops'));
+      assert(!r.threw, 'malformed response threw instead of self-healing');
+      eq(r.errCards, 0, 'malformed response minted error cards');
+    });
+
+    await test('duplicate mistakes mint one card; produce-direction; ordered first', async () => {
+      const r = await acc.page.evaluate(async (stub) => {
+        localStorage.removeItem('watson_srs_cards');
+        // a vocab (session) card to compete for ordering
+        localStorage.setItem('watson_cheat_spanish', JSON.stringify([{ term: 'gato', meaning: 'cat' }]));
+        window.generateSrsCardsFromSession('spanish');
+        eval(stub);                                          // two identical corrects + one distinct
+        await window.generateErrorCardsFromReview('## Mistakes made', 'spanish');
+        await window.generateErrorCardsFromReview('## Mistakes made', 'spanish'); // dedupe across calls
+        const err = window.getSrsCards().filter(c => c.source === 'error');
+        // produce ordering: showSrsReview puts error cards first
+        let firstIsError = null;
+        if (typeof window.showSrsReview === 'function') {
+          window.showSrsReview();
+          const q = (window.srsReviewQueue || []);
+          firstIsError = q.length ? q[0].source === 'error' : null;
+        }
+        return {
+          count: err.length,
+          modes: err.map(c => c.cardMode),
+          scheduled: err.every(c => !!c.due),
+          firstIsError,
+        };
+      }, errStub([
+        { said: 'el araña', correct: 'la araña', why: 'feminine', type: 'gender' },
+        { said: 'el araña', correct: 'la araña', why: 'dup', type: 'gender' },
+        { said: 'un red', correct: 'una red', why: 'feminine', type: 'gender' },
+      ]));
+      eq(r.count, 2, 'dedup failed (expected 2 unique error cards)');
+      assert(r.modes.every(m => m === 'produce'), `not all error cards are produce-direction: ${r.modes}`);
+      assert(r.scheduled, 'error cards not scheduled');
+      assert(r.firstIsError !== false, 'error cards are not ordered first in the review queue');
+    });
+
+    // ──────────────────────────────────────────────────────────────────────
+    group('Stress (c) — transcription (delta): out-of-order / single / mixed-empty');
+    await test('joinTranscriptionFragments survives boundary inputs deterministically', async () => {
+      const r = await acc.page.evaluate(() => {
+        const j = window.joinTranscriptionFragments;
+        if (typeof j !== 'function') throw new Error('joinTranscriptionFragments missing');
+        return {
+          single: j(['hello']),
+          mixedEmpty: j(['', 'ok', '   ']),
+          outOfOrderType: typeof j(['went to the store', 'I ']),
+          emptyArr: j([]),
+          oooThrows: (() => { try { j(['c', 'a', 'b']); return false; } catch (e) { return true; } })(),
+        };
+      });
+      eq(r.single, 'hello', 'single fragment mangled');
+      eq(r.mixedEmpty, 'ok', 'mixed empty/whitespace not collapsed to the real token');
+      eq(r.outOfOrderType, 'string', 'out-of-order input did not return a string');
+      eq(r.emptyArr, '', 'empty array should join to empty string');
+      assert(!r.oooThrows, 'out-of-order fragments threw instead of degrading gracefully');
+    });
+
+    // ──────────────────────────────────────────────────────────────────────
+    group('Stress (c-pair) — ux streak × delta transcript shape (turn counting)');
+    await test('8 interleaved spoken turns → computeStudentSpeech counts 8 (not fragments)', async () => {
+      await acc.page.reload({ waitUntil: 'load' });          // reset the global transcripts[]
+      await acc.page.waitForTimeout(400);
+      const r = await acc.page.evaluate(() => {
+        // Each user turn arrives as several incremental ASR fragments (delta merges
+        // them into ONE transcripts record); a tutor turn separates each. ux's
+        // computeStudentSpeech must report 8 spoken turns, not ~24 fragments.
+        for (let t = 0; t < 8; t++) {
+          window.addTranscript('user', ' I', 'George');
+          window.addTranscript('user', ' think', 'George');
+          window.addTranscript('user', ' so' + t, 'George');
+          window.addTranscript('tutor', 'Muy bien.', 'Lorenzo');
+        }
+        return window.computeStudentSpeech();
+      });
+      eq(r.turns, 8, 'spoken-turn count wrong under delta 1-record-per-turn shape');
+    });
+
+    await test('a single contiguous utterance counts as 1 turn', async () => {
+      await acc.page.reload({ waitUntil: 'load' });
+      await acc.page.waitForTimeout(400);
+      const turns = await acc.page.evaluate(() => {
+        window.addTranscript('user', 'hola', 'George');
+        window.addTranscript('user', ' que tal', 'George');
+        return window.computeStudentSpeech().turns;
+      });
+      eq(turns, 1, 'one contiguous utterance should be one turn');
+    });
+
+    await test('streak credits a day at ≥8 spoken turns, not below', async () => {
+      const r = await acc.page.evaluate(() => {
+        const today = new Date().toISOString();
+        const day = today.slice(0, 10);
+        // qualifying day: 8 turns
+        localStorage.setItem('watson_sessions', JSON.stringify([
+          { language: 'spanish', date: today, duration_seconds: 600, student_turns: 8, student_seconds: 200 }
+        ]));
+        const qualifies = window.getSessionStats().streak;
+        // below floor: 2 turns / 30s, non-legacy (has speech fields) → no credit
+        localStorage.setItem('watson_sessions', JSON.stringify([
+          { language: 'spanish', date: today, duration_seconds: 600, student_turns: 2, student_seconds: 30 }
+        ]));
+        const belowFloor = window.getSessionStats().streak;
+        return { qualifies, belowFloor };
+      });
+      assert(r.qualifies >= 1, 'a real-talk day (8 turns) did not earn streak credit');
+      eq(r.belowFloor, 0, 'a below-floor day (2 turns) wrongly earned streak credit');
+    });
+
+    // ──────────────────────────────────────────────────────────────────────
+    group('Stress (d) — misc: new-user Evidence Board + analysis cadence with/without key');
+    await test('brand-new user sees all 12 Evidence tiles, every one locked', async () => {
+      const r = await acc.page.evaluate(() => {
+        localStorage.removeItem('watson_sessions');
+        if (typeof window.renderEvidenceBoard !== 'function') throw new Error('renderEvidenceBoard missing');
+        const html = window.renderEvidenceBoard();
+        const total = (html.match(/evidence-card /g) || []).length;
+        const unlocked = (html.match(/evidence-card unlocked/g) || []).length;
+        return { total, unlocked };
+      });
+      eq(r.total, 12, 'Evidence Board should render exactly 12 tiles for a new user');
+      eq(r.unlocked, 0, 'a brand-new user should have 0 unlocked tiles');
+    });
+
+    await test('analysis cadence counts sessions with AND without an API key (no throw)', async () => {
+      const r = await acc.page.evaluate(() => {
+        localStorage.removeItem('watson_learning_profile');
+        // without key: must count but never call (or throw)
+        localStorage.removeItem('watson_api_key');
+        for (let i = 0; i < 7; i++) window.advanceAnalysisCadence('spanish');
+        const noKey = window.getLearningProfile().spanish.sessionsCompleted;
+        // with key: stub the analysis calls so we don't fire a real fetch at the %7 boundary
+        let weeklyFired = 0;
+        window.runWeeklyAnalysis = async () => { weeklyFired++; };
+        window.runMonthlyAnalysis = async () => {};
+        localStorage.setItem('watson_api_key', 'test');
+        window.advanceAnalysisCadence('spanish');            // 8th
+        window.advanceAnalysisCadence('spanish');            // 9th
+        const withKey = window.getLearningProfile().spanish.sessionsCompleted;
+        return { noKey, withKey, weeklyFired };
+      });
+      eq(r.noKey, 7, 'cadence did not count sessions without an API key');
+      eq(r.withKey, 9, 'cadence stopped counting once a key was present');
+    });
+
+    // ──────────────────────────────────────────────────────────────────────
+    group('Stress (e) — cloze productive recall (bravo) + recognition fallback');
+    await test('buildCloze blanks the target in a sentence, returns null when absent', async () => {
+      const r = await acc.page.evaluate(() => {
+        if (typeof window.buildCloze !== 'function') throw new Error('buildCloze missing');
+        const hit = window.buildCloze('La araña teje su red en el jardín.', 'la araña');
+        const miss = window.buildCloze('Una frase sin la palabra.', 'xyzzy');
+        return { hit, miss };
+      });
+      assert(r.hit && /———/.test(r.hit.cloze), `cloze did not blank the target: ${JSON.stringify(r.hit)}`);
+      assert(!/araña/.test(r.hit.cloze), 'the answer word leaked into the cloze front');
+      assert(r.hit.answer, 'cloze has no answer');
+      eq(r.miss, null, 'a word not present should yield null (→ recognition fallback)');
+    });
+
+    await test('an A2+ vocab card WITH context renders a cloze blank; reveal shows word + sentence + TTS', async () => {
+      const r = await acc.page.evaluate(() => {
+        // srsgate gates production by level — cloze only kicks in at A2+ (local↑).
+        localStorage.setItem('watson_learning_profile', JSON.stringify({ spanish: { currentLevel: 'resident', currentUnit: 0 } }));
+        localStorage.setItem('watson_srs_cards', JSON.stringify([
+          { word: 'araña', meaning: 'spider', lang: 'spanish', context: 'La araña teje su red.',
+            stability: 2, difficulty: 5, due: '2020-01-01', reps: 1, lapses: 0 }
+        ]));
+        window.showSrsReview();
+        const front = document.getElementById('srsBody').innerHTML;
+        if (typeof window.srsShowAnswer === 'function') window.srsShowAnswer();
+        const afterReveal = document.getElementById('srsBody').innerHTML;
+        return { front, afterReveal };
+      });
+      assert(/———/.test(r.front), 'cloze blank not shown on the card front');
+      assert(/Fill the blank/i.test(r.front), 'cloze front is not prompting production');
+      assert(/araña/.test(r.afterReveal), 'reveal did not show the answer word');
+      assert(/La araña teje su red/.test(r.afterReveal), 'reveal did not show the full context sentence');
+      assert(/Play pronunciation|speakWord\(/.test(r.afterReveal), 'reveal has no TTS speaker button');
+    });
+
+    await test('a bare vocab card (no context) falls back to recognition direction', async () => {
+      const front = await acc.page.evaluate(() => {
+        localStorage.setItem('watson_learning_profile', JSON.stringify({ spanish: { currentLevel: 'resident', currentUnit: 0 } }));
+        localStorage.setItem('watson_srs_cards', JSON.stringify([
+          { word: 'gato', meaning: 'cat', lang: 'spanish',
+            stability: 2, difficulty: 5, due: '2020-01-01', reps: 1, lapses: 0 }
+        ]));
+        window.showSrsReview();
+        return document.getElementById('srsBody').innerHTML;
+      });
+      assert(/gato/.test(front) && !/———/.test(front),
+        'bare vocab (no context) should not produce a cloze blank');
+    });
+
+    await test('srsgate: A1 beginner reviews in recognition; A2+ flips to production/cloze (same card)', async () => {
+      const r = await acc.page.evaluate(() => {
+        const card = { word: 'araña', meaning: 'spider', lang: 'spanish', context: 'La araña teje su red.',
+          stability: 2, difficulty: 5, due: '2020-01-01', reps: 1, lapses: 0 };
+        const frontAt = (level) => {
+          localStorage.setItem('watson_learning_profile', JSON.stringify({ spanish: { currentLevel: level, currentUnit: 0 } }));
+          localStorage.setItem('watson_srs_cards', JSON.stringify([card]));
+          window.showSrsReview();
+          return document.getElementById('srsBody').innerHTML;
+        };
+        return { a1: frontAt('newcomer'), a2: frontAt('local') };
+      });
+      // A1: recognition — shows the word itself, no cloze blank
+      assert(/araña/.test(r.a1) && !/———/.test(r.a1), 'A1 beginner should review in recognition (word shown, no blank)');
+      // A2+: production — the word is hidden behind a cloze blank
+      assert(/———/.test(r.a2), 'A2+ should flip to a cloze production prompt');
+    });
+
+    // ──────────────────────────────────────────────────────────────────────
+    group('Stress (f) — connect-failure recovery (delta) + self-correction prompt');
+    await test('recoverFromFailedConnect returns to the ready screen with a Try-again toast (not blank)', async () => {
+      const r = await acc.page.evaluate(() => {
+        if (typeof window.recoverFromFailedConnect !== 'function') throw new Error('recoverFromFailedConnect missing');
+        // simulate a session that never opened
+        document.getElementById('sessionScreen').classList.add('active');
+        document.getElementById('readyScreen').classList.remove('active');
+        window.recoverFromFailedConnect();
+        const ready = document.getElementById('readyScreen').classList.contains('active');
+        const session = document.getElementById('sessionScreen').classList.contains('active');
+        const toast = document.getElementById('toastHost');
+        const tryAgain = toast ? /try again/i.test(toast.textContent) : false;
+        // "blank-dead" = no screen active at all
+        const anyActive = !!document.querySelector('.ready-screen.active, .review-screen.active, #reviewCardsScreen.active, .progress-screen.active, #sessionScreen.active, #setupScreen');
+        return { ready, session, tryAgain, anyActive };
+      });
+      assert(r.ready, 'recovery did not re-activate the ready screen');
+      assert(!r.session, 'recovery left the (dead) session screen active');
+      assert(r.tryAgain, 'no "Try again" retry toast was shown');
+      assert(r.anyActive, 'blank-dead page: no screen is active after recovery');
+    });
+
+    await test('connect-failure handlers are wired to recovery, and retry re-invokes startSession (source)', () => {
+      const src = readFileSync(resolve(REPO, 'index.html'), 'utf8');
+      // ws error/close before open → recoverFromFailedConnect, guarded by !sessionActive
+      assert(/recoverFromFailedConnect\(\)/.test(src), 'recoverFromFailedConnect is never called');
+      assert(/onClick:\s*\(\)\s*=>\s*startSession\(\)/.test(src), 'the Try-again retry is not wired to startSession');
+      assert(/!sessionActive[\s\S]{0,160}recoverFromFailedConnect/.test(src),
+        'recovery is not guarded by the never-opened (!sessionActive) condition');
+    });
+
+    await test('CF lane: lesson prompt elicits self-correction on high-value errors (not just recasts)', async () => {
+      const prompt = await acc.page.evaluate(() => {
+        localStorage.setItem('watson_sessions', JSON.stringify([{ language: 'spanish' }]));
+        return window.buildLessonPrompt('spanish', { name: 'George' });
+      });
+      assert(/high-value/i.test(prompt), 'prompt does not single out high-value errors');
+      assert(/NUDGE|try saying it again|fix it themselves/i.test(prompt),
+        'prompt does not elicit learner self-correction');
     });
 
     await acc.context.close();
