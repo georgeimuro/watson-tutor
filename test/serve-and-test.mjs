@@ -227,26 +227,36 @@ async function main() {
     });
 
     // ──────────────────────────────────────────────────────────────────────
-    group('Status dot is a live toggle, not permanently hidden (B1)');
-    await test('setConnStatus shows the dot with a title, and "off" hides it', async () => {
+    // B1: the connection status is a live, VISIBLE indicator that conveys state —
+    // not permanently hidden. Tracks the intent, not one mechanism: a visible label
+    // (#connLabel/#stageStatus text) OR a title satisfies it (alpha upgraded the bare
+    // dot+title to a labelled indicator — strictly better, so the test follows it).
+    group('Status indicator is a live, labelled toggle (B1)');
+    await test('setConnStatus shows a visible status indicator and hides it on "off"', async () => {
       const r = await fresh.page.evaluate(() => {
-        const dot = document.getElementById('statusDot');
-        if (!dot) return { err: 'no #statusDot' };
         if (typeof window.setConnStatus !== 'function') return { err: 'no setConnStatus' };
+        const dot = document.getElementById('statusDot');
+        const wrap = document.getElementById('connStatus') || dot;   // labelled wrapper, or the dot
+        if (!dot || !wrap) return { err: 'no status indicator element' };
+        const visible = el => { const cs = getComputedStyle(el); return cs.display !== 'none' && cs.visibility !== 'hidden'; };
+        const conveyed = () => {
+          const label = document.getElementById('connLabel');
+          const stage = document.getElementById('stageStatus');
+          return ((label && label.textContent) || (stage && stage.textContent) || wrap.getAttribute('title') || dot.getAttribute('title') || '').trim();
+        };
         window.setConnStatus('connecting');
-        const onDisplay = getComputedStyle(dot).display;
-        const onTitle = dot.getAttribute('title') || '';
+        const onVisible = visible(wrap), onStatus = conveyed();
         window.setConnStatus('connected');
-        const connTitle = dot.getAttribute('title') || '';
+        const connStatus = conveyed();
         window.setConnStatus('off');
-        const offDisplay = getComputedStyle(dot).display;
-        return { onDisplay, onTitle, connTitle, offDisplay };
+        const offVisible = visible(wrap);
+        return { onVisible, onStatus, connStatus, offVisible };
       });
       assert(!r.err, r.err);
-      assert(r.onDisplay !== 'none', `dot stayed display:none while connecting (B1 regressed): ${r.onDisplay}`);
-      assert(r.onTitle.length > 0, 'connecting state has no title');
-      assert(r.connTitle.length > 0, 'connected state has no title');
-      eq(r.offDisplay, 'none', 'dot should hide again on "off"');
+      assert(r.onVisible, 'status indicator stayed hidden while connecting (B1 regressed)');
+      assert(r.onStatus.length > 0, 'connecting state conveys no status (no visible label or title)');
+      assert(r.connStatus.length > 0, 'connected state conveys no status');
+      assert(!r.offVisible, 'status indicator should hide on "off"');
     });
 
     // ════════════════════════════════════════════════════════════════════════
