@@ -658,6 +658,18 @@ async function main() {
       assert(!r.oooThrows, 'out-of-order fragments threw instead of degrading gracefully');
     });
 
+    await test('repeated adjacent fragments are kept, not swallowed (speech2 / redteam #2)', async () => {
+      // A bare frag.startsWith(prev) was true when frag===prev and silently dropped the
+      // repeat; cumulative now requires STRICTLY LONGER, so equal frames append.
+      const r = await acc.page.evaluate(() => {
+        const j = window.joinTranscriptionFragments;
+        return { jp: j(['そう', 'そう']), en: j(['no', ' no']), cumStill: j(['Je', 'Je vou', 'Je voudrais']) };
+      });
+      eq(r.jp, 'そうそう', 'repeated CJK token swallowed (cumulative branch hit on equal frames)');
+      eq(r.en, 'no no', 'repeated word swallowed');
+      eq(r.cumStill, 'Je voudrais', 'strictly-longer cumulative partials still collapse correctly');
+    });
+
     // ──────────────────────────────────────────────────────────────────────
     group('Stress (c-pair) — ux streak × delta transcript shape (turn counting)');
     await test('8 interleaved spoken turns → computeStudentSpeech counts 8 (not fragments)', async () => {
@@ -687,6 +699,23 @@ async function main() {
         return window.computeStudentSpeech().turns;
       });
       eq(turns, 1, 'one contiguous utterance should be one turn');
+    });
+
+    await test('spoken-seconds capture a turn\'s real span, not 0 (speech2 / redteam #3)', async () => {
+      // Merged fragments collapsed a turn to a single timestamp → 0 duration → spoken
+      // minutes undercounted. Records now carry endTime; computeStudentSpeech spans
+      // time→endTime. Deliver one turn's two fragments ~3.2s apart and require the span
+      // to register above the 2s floor (a collapsed/0-span turn would read exactly 2).
+      await acc.page.reload({ waitUntil: 'load' });
+      await acc.page.waitForTimeout(400);
+      await acc.page.evaluate(() => window.addTranscript('user', 'cuéntame', 'George'));
+      await acc.page.waitForTimeout(3200);
+      const seconds = await acc.page.evaluate(() => {
+        window.addTranscript('user', ' una historia larga', 'George'); // same turn, ~3.2s later
+        window.addTranscript('tutor', 'Claro.', 'Lorenzo');            // close the run
+        return window.computeStudentSpeech().seconds;
+      });
+      assert(seconds >= 3, `turn span undercounted: got ${seconds}s (floor is 2s; span should be ~3s)`);
     });
 
     await test('streak credits a day at ≥8 spoken turns, not below', async () => {
@@ -853,6 +882,60 @@ async function main() {
       assert(/high-value/i.test(prompt), 'prompt does not single out high-value errors');
       assert(/NUDGE|try saying it again|fix it themselves/i.test(prompt),
         'prompt does not elicit learner self-correction');
+    });
+
+    // ──────────────────────────────────────────────────────────────────────
+    group('Stress (g) — loop-close (alpha): error cards re-tested in the next conversation');
+    await test('a freshly-minted error card reaches the NEXT lesson prompt (the closed loop)', async () => {
+      const prompt = await acc.page.evaluate(() => {
+        const nowIso = new Date().toISOString();
+        // exactly what generateErrorCardsFromReview mints: lapses 0, low stability ~3.17,
+        // source 'error', due today — matches NEITHER struggled(lapses>0) NOR mastered(stab>10).
+        localStorage.setItem('watson_srs_cards', JSON.stringify([
+          { word: 'la araña', correct: 'la araña', said: 'el araña', why: 'araña is feminine',
+            meaning: 'araña is feminine', lang: 'spanish', source: 'error', cardMode: 'produce',
+            stability: 3.17, difficulty: 5, due: new Date().toISOString().slice(0, 10),
+            reps: 0, lapses: 0, created: nowIso }
+        ]));
+        localStorage.setItem('watson_sessions', JSON.stringify([{ language: 'spanish' }]));
+        return window.buildLessonPrompt('spanish', { name: 'George' });
+      });
+      assert(/MISTAKES TO RE-TEST/i.test(prompt), 'error cards never reach the conversation prompt');
+      assert(/la araña/.test(prompt), 'the correct form to re-elicit is missing');
+      assert(/el araña/.test(prompt), 'the student\'s own wrong form is not surfaced for context');
+      // the bug it closes: a lapses:0 error card must NOT be (mis)counted as a struggled word
+      assert(!/STRUGGLES WITH[^\n]*araña/i.test(prompt),
+        'error card leaked into the struggled-words list (lapses:0 should exclude it there)');
+    });
+
+    await test('re-test list is bounded: stale + not-due error cards are excluded', async () => {
+      const prompt = await acc.page.evaluate(() => {
+        const old = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString(); // 10 days ago
+        const future = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        localStorage.setItem('watson_srs_cards', JSON.stringify([
+          { word: 'staleform', correct: 'staleform', said: 'x', why: 'old', lang: 'spanish',
+            source: 'error', stability: 3.17, difficulty: 5, due: future, reps: 0, lapses: 0, created: old }
+        ]));
+        localStorage.setItem('watson_sessions', JSON.stringify([{ language: 'spanish' }]));
+        return window.buildLessonPrompt('spanish', { name: 'George' });
+      });
+      assert(!/staleform/.test(prompt), 'a stale (>7d) and not-due error card should not be re-tested');
+    });
+
+    await test('re-test list is capped (newest kept, oldest dropped)', async () => {
+      const prompt = await acc.page.evaluate(() => {
+        const cards = [];
+        for (let i = 0; i < 10; i++) {
+          cards.push({ word: 'corr' + i, correct: 'corr' + i, said: 's' + i, why: 'w', lang: 'spanish',
+            source: 'error', stability: 3.17, difficulty: 5, due: new Date().toISOString().slice(0, 10),
+            reps: 0, lapses: 0, created: new Date(Date.now() - i * 60000).toISOString() }); // corr0 newest
+        }
+        localStorage.setItem('watson_srs_cards', JSON.stringify(cards));
+        localStorage.setItem('watson_sessions', JSON.stringify([{ language: 'spanish' }]));
+        return window.buildLessonPrompt('spanish', { name: 'George' });
+      });
+      assert(/corr0/.test(prompt), 'newest error card missing from the (capped) re-test list');
+      assert(!/corr9\b/.test(prompt), 'cap not enforced — the oldest of 10 leaked into the re-test list');
     });
 
     await acc.context.close();
