@@ -1705,11 +1705,23 @@
     display: none;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    /* flex-start + overflow-y:auto so tall content (API-key block / soft keyboard /
+       short landscape) SCROLLS instead of overflowing a body{overflow:hidden} and
+       clipping the Save-Key button below the fold (redteam: unreachable). The inner
+       wrapper's margin:auto keeps everything vertically centered when there IS room. */
+    justify-content: flex-start;
     padding: 24px;
-    gap: 20px;
+    overflow-y: auto;
   }
   .ready-screen.active { display: flex; }
+  .ready-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 20px;
+    width: 100%;
+    margin: auto 0;   /* center when short; collapses so content scrolls when tall */
+  }
   .ready-greeting {
     font-family: var(--heading);
     font-size: 36px;
@@ -1871,6 +1883,8 @@
   .api-key-inline input {
     width: 100%;
     padding: 10px 14px;
+    min-height: 44px;        /* tap/typing target ≥44px (was ~39px) */
+    box-sizing: border-box;
     background: var(--surface2);
     border: 1px solid var(--border);
     border-radius: 6px;
@@ -1880,7 +1894,7 @@
     margin: 8px 0;
   }
   .api-key-inline p {
-    font-size: 11px;
+    font-size: 12px;         /* was 11px — keep ≥12px readable */
     color: var(--text3);
   }
 
@@ -3591,6 +3605,7 @@
 <!-- Ready Screen (between home and session) -->
 <div class="ready-screen" id="readyScreen" style="position:relative;">
   <button class="ready-back" onclick="backToHome()">&larr; Back</button>
+  <div class="ready-inner">
   <div class="ready-greeting" id="readyGreeting"></div>
   <div class="ready-tutor" id="readyTutor"></div>
   <div class="ready-progress" id="readyProgress">
@@ -3614,9 +3629,11 @@
   </div>
   <div class="api-key-inline" id="apiKeyInline" style="display:none;">
     <p style="color:var(--text2);font-size:13px;">Enter your Gemini API key to start</p>
-    <input type="password" id="inlineApiKey" placeholder="AIza...">
+    <input type="password" id="inlineApiKey" placeholder="AIza..."
+      onkeydown="if(event.key==='Enter'){saveInlineApiKey();}">
     <p>Free from <a href="https://aistudio.google.com/apikey" target="_blank" style="color:var(--amber);">aistudio.google.com/apikey</a></p>
     <button class="btn btn-primary" onclick="saveInlineApiKey()" style="width:100%;margin-top:8px;">Save Key</button>
+  </div>
   </div>
 </div>
 
