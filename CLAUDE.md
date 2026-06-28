@@ -155,7 +155,8 @@ the native-audio preview model.
 ## First-Time Setup (Linux)
 
 You need a Gemini API key, Python 3, and (for Japanese only) the local dictionary. That's it for the
-voice app — Anki/edge-tts are **not** required (they belong to the legacy card script).
+voice app — Anki is **not** required, and `edge-tts` is **optional** (step 6: it upgrades flashcard
+pronunciation to neural voices; cards fall back to the built-in browser voice without it).
 
 ### 1. Get a Gemini API key (free)
 - https://aistudio.google.com/apikey → sign in → **Create API Key** → copy it.
@@ -188,6 +189,21 @@ from your apps menu), which starts the server and opens the browser for you.
 Open **Firefox** or **Chrome** → http://localhost:8787 → paste your Gemini API key in settings → pick a
 language → start talking. (Optional: click "Sign in with Google" to sync across devices.)
 
+### 6. (Optional) High-quality flashcard audio
+By default, **Review Cards** pronounce words with the browser's built-in **Web Speech** voice — zero
+setup, works offline, but robotic. To upgrade review cards to **neural voices** (the same per-language
+voices `make_cards.py` uses — `es-MX-JorgeNeural`, `ja` via gTTS, etc.), install the two TTS libraries:
+```
+pip install edge-tts gTTS
+```
+That's the whole setup. `serve.py` then exposes a small local endpoint —
+`GET /tts?lang=<lang>&text=<word>` — that synthesizes the word with **edge-tts** (gTTS for Japanese),
+returns `audio/mpeg`, and **caches each clip to `.tts-cache/`** so a word is only ever synthesized once
+(no API key, no quota — edge-tts is free). The review screen fetches from it lazily and **falls back to
+Web Speech automatically** if the libraries aren't installed, the server is down, or you're offline — so
+this step is entirely optional and nothing breaks without it. (`edge-tts` needs network access the first
+time it synthesizes a given word; after that the cached mp3 is served locally.)
+
 ---
 
 ## Daily Workflow
@@ -216,6 +232,11 @@ bottom of `serve.py`.
 
 **Japanese furigana missing** — the local `dict/` files must be present (step 3) for the kuroshiro
 worker; without them JA falls back to Gemini annotation.
+
+**Flashcard audio sounds robotic** — that's the Web Speech fallback. Install the optional neural voices
+with `pip install edge-tts gTTS` (step 6), then restart `serve.py`. If it still falls back, check the
+server log for an `[audio] WARN` line (e.g. no network on first synth) and confirm `GET
+/tts?lang=spanish&text=hola` returns `audio/mpeg`, not 503.
 
 ---
 

@@ -6695,8 +6695,9 @@ Return ONLY valid JSON, no markdown.`;
       saveSrsCards(allCards);
     }
 
-    // TTS deferred — Web Speech API fallback handles pronunciation
-    // TODO: Add high-quality TTS when backend proxy or better browser TTS available
+    // Pronunciation audio is fetched lazily on the review screen (speakWord →
+    // serve.py /tts neural proxy, with Web Speech fallback), so enrichment does
+    // not need to synth or store audio on the card here.
 
   } catch (e) {
     console.warn('SRS enrichment failed:', e.message);
@@ -6801,42 +6802,116 @@ function srsShowAnswer() {
   if (card) speakWord(card.word, card.lang);
 }
 
-// Text-to-speech for flashcard pronunciation
+// --- Flashcard pronunciation audio (r5, alpha) ------------------------------
+// Default speech is the browser's Web Speech API: zero-dependency, offline, but
+// robotic and inconsistent across machines. When the local serve.py /tts proxy
+// is available (optional: `pip install edge-tts gTTS`) we fetch *neural* audio
+// for the word instead — the same per-language voices as make_cards.py. Fetched
+// clips are cached in-memory as blob URLs (serve.py also disk-caches, so a
+// re-fetch after reload is cheap). EVERY failure path — proxy down, libs not
+// installed, offline, autoplay blocked — degrades cleanly to Web Speech, so the
+// play button always does something and nothing here ever throws.
+// Review-screen only; this never runs during a live session (voice is sacred).
+const hqAudioCache = new Map();   // `${lang}|${word}` -> object URL
+let hqTtsDown = false;            // flips true after a global failure; skip retries
+
+function speakWordWebSpeech(word, lang) {
+  try {
+    const utterance = new SpeechSynthesisUtterance(word);
+    const langMap = { japanese: 'ja-JP', spanish: 'es-MX', arabic: 'ar-SA', russian: 'ru-RU', korean: 'ko-KR', french: 'fr-FR', english: 'en-US', chinese: 'zh-CN' };
+    utterance.lang = langMap[lang] || 'en-US';
+    utterance.rate = 0.8;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(utterance);
+  } catch (e) { /* nothing left to try */ }
+}
+
+// Play a base64 L16/PCM blob stored on a card (e.g. Gemini audio). Returns true
+// only if playback actually started.
+function playPcmBase64Card(card) {
+  try {
+    const binary = atob(card.audio);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const ctx = new AudioContext({ sampleRate: 24000 });
+    const int16 = new Int16Array(bytes.buffer);
+    const float32 = new Float32Array(int16.length);
+    for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768;
+    const buffer = ctx.createBuffer(1, float32.length, 24000);
+    buffer.getChannelData(0).set(float32);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    source.start();
+    return true;
+  } catch (e) { return false; }
+}
+
+// Play any browser-decodable URL (object URL or data: URI). Calls onFail() if
+// the element can't start (e.g. autoplay blocked) — never throws.
+function playAudioUrl(url, onFail) {
+  try {
+    const a = new Audio(url);
+    const p = a.play();
+    if (p && p.catch) p.catch(() => { if (onFail) onFail(); });
+  } catch (e) { if (onFail) onFail(); }
+}
+
+// Fetch one word as neural mp3 from the local proxy. Returns an object URL on
+// success, null on any failure (and disables the proxy for the rest of the
+// session on a global failure so we don't re-hit a missing endpoint per word).
+async function fetchHqAudio(word, lang) {
+  try {
+    const resp = await fetch('/tts?lang=' + encodeURIComponent(lang) +
+                             '&text=' + encodeURIComponent(word),
+                             { cache: 'force-cache' });
+    if (!resp.ok) {
+      if (resp.status === 503) hqTtsDown = true;  // engine not installed
+      return null;                                 // 404 = per-lang/no endpoint
+    }
+    const ct = resp.headers.get('content-type') || '';
+    if (!/audio/i.test(ct)) return null;
+    const blob = await resp.blob();
+    if (!blob || blob.size === 0) return null;
+    return URL.createObjectURL(blob);
+  } catch (e) {
+    hqTtsDown = true;   // network error / offline / not served by serve.py
+    return null;
+  }
+}
+
 function speakWord(word, lang) {
-  // Try Gemini TTS audio first (stored on card)
+  // 1. Audio already stored on the card (e.g. Gemini L16, or a future mp3).
   const cards = getSrsCards();
   const card = cards.find(c => c.word === word && c.lang === lang && c.audio);
   if (card && card.audio) {
-    try {
-      const mime = card.audioMime || 'audio/L16;rate=24000';
-      // Convert base64 PCM to playable audio
-      const binary = atob(card.audio);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-
-      const ctx = new AudioContext({ sampleRate: 24000 });
-      const int16 = new Int16Array(bytes.buffer);
-      const float32 = new Float32Array(int16.length);
-      for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768;
-
-      const buffer = ctx.createBuffer(1, float32.length, 24000);
-      buffer.getChannelData(0).set(float32);
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(ctx.destination);
-      source.start();
-      return;
-    } catch (e) {
-      // Fall through to Web Speech API
+    const mime = card.audioMime || 'audio/L16;rate=24000';
+    if (/mpe?g|mp3|ogg|wav/i.test(mime)) {
+      return playAudioUrl('data:' + mime + ';base64,' + card.audio,
+                          () => speakWordWebSpeech(word, lang));
     }
+    if (playPcmBase64Card(card)) return;
+    // PCM decode failed -> fall through to the proxy / Web Speech.
   }
 
-  // Fallback: Web Speech API
-  const utterance = new SpeechSynthesisUtterance(word);
-  const langMap = { japanese: 'ja-JP', spanish: 'es-MX', arabic: 'ar-SA', russian: 'ru-RU', korean: 'ko-KR', french: 'fr-FR', english: 'en-US', chinese: 'zh-CN' };
-  utterance.lang = langMap[lang] || 'en-US';
-  utterance.rate = 0.8;
-  speechSynthesis.speak(utterance);
+  // 2. Neural audio already fetched for this word this page load.
+  const key = lang + '|' + word;
+  const cached = hqAudioCache.get(key);
+  if (cached) return playAudioUrl(cached, () => speakWordWebSpeech(word, lang));
+
+  // 3. Proxy already known down this session -> straight to Web Speech.
+  if (hqTtsDown) return speakWordWebSpeech(word, lang);
+
+  // 4. Try the local TTS proxy; play on success, else Web Speech. Non-blocking,
+  //    so the UI never waits on synthesis.
+  fetchHqAudio(word, lang).then(url => {
+    if (url) {
+      hqAudioCache.set(key, url);
+      playAudioUrl(url, () => speakWordWebSpeech(word, lang));
+    } else {
+      speakWordWebSpeech(word, lang);
+    }
+  });
 }
 
 // delta: session shortcuts (M = mute, Esc = close settings) + backdrop-to-dismiss settings
