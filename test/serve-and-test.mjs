@@ -967,7 +967,10 @@ async function main() {
         spanish: { currentLevel: 'resident', currentUnit: 0, weaknesses: [], strengths: [], gapHistory: [], errorTrend: [], sessionsAnalyzed: 1 }
       }));
     };
-    // Drive each surface and capture the trimmed text of its content container.
+    // For each surface capture, per container: trimmed text + whether it carries a
+    // CTA (an actionable button/link within it). POLISH-RUBRIC P0: an empty panel must
+    // never be blank — it must show STATUS + REASON + ONE clear CTA. So the empty-state
+    // bar is not just "non-whitespace" but "a real message (≥15 chars) AND a CTA".
     async function functionalSnapshot(seed) {
       const context = await browser.newContext();
       await context.addInitScript(seed);
@@ -975,38 +978,51 @@ async function main() {
       await page.goto(BASE(port), { waitUntil: 'load' });
       await page.waitForTimeout(800);
       const snap = await page.evaluate(() => {
-        const txt = id => { const el = document.getElementById(id); return el ? el.textContent.replace(/\s+/g, ' ').trim() : '(missing)'; };
-        const caseBoard = txt('caseBoardContent');                 // rendered on home load
+        const probe = id => {
+          const el = document.getElementById(id);
+          if (!el) return { text: '(missing)', cta: false };
+          const text = el.textContent.replace(/\s+/g, ' ').trim();
+          const cta = !!el.querySelector('button, a[href], [onclick], input[type="button"], input[type="submit"]');
+          return { text, cta };
+        };
+        const caseBoard = probe('caseBoardContent');               // rendered on home load
         if (window.switchTab) window.switchTab('cards');           // → review cards view
-        const cardsActive = document.getElementById('reviewCardsScreen').classList.contains('active');
-        const srsBody = txt('srsBody');
+        const srsBody = probe('srsBody');
         if (window.switchTab) window.switchTab('stats');           // → progress/stats
-        const progressBody = txt('progressBody');
-        return { caseBoard, cardsActive, srsBody, progressBody };
+        const progressBody = probe('progressBody');
+        return { caseBoard, srsBody, progressBody };
       });
       await context.close();
       return snap;
     }
     const fnEmpty = await functionalSnapshot(FUNC_EMPTY);
     const fnSeed = await functionalSnapshot(FUNC_SEEDED);
+    // Empty-state acceptance: a real status/reason message AND an actionable CTA.
+    const okEmptyState = (c) => c.text.length >= 15 && c.cta;
 
-    await test('Case Board renders content (empty → message, seeded → real cases)', () => {
-      assert(fnEmpty.caseBoard.length > 0, 'Case Board is blank in the empty state (no empty-state message)');
-      assert(fnSeed.caseBoard.length > 0, 'Case Board is blank when seeded');
-      assert(!/^no cases yet/i.test(fnSeed.caseBoard), `seeded Case Board still shows the empty-state: "${fnSeed.caseBoard.slice(0, 40)}"`);
+    await test('Case Board: empty = status+reason+CTA (not a void); seeded = real cases', () => {
+      assert(fnEmpty.caseBoard.text.length > 0, 'Case Board empty state is whitespace-only (a blank void)');
+      assert(okEmptyState(fnEmpty.caseBoard),
+        `Case Board empty state lacks a message+CTA (POLISH P0): text="${fnEmpty.caseBoard.text.slice(0, 50)}" hasCTA=${fnEmpty.caseBoard.cta}`);
+      assert(fnSeed.caseBoard.text.length > 0 && !/^no cases yet/i.test(fnSeed.caseBoard.text),
+        `seeded Case Board still shows the empty-state: "${fnSeed.caseBoard.text.slice(0, 40)}"`);
     });
 
-    await test('Review Cards view renders content (empty → non-blank state, seeded → a card)', () => {
-      assert(fnEmpty.srsBody.length > 0,
+    await test('Review Cards: empty = status+reason+CTA (not a blank/dead 0-state); seeded = a card', () => {
+      assert(fnEmpty.srsBody.text.length > 0,
         'Review Cards view is WHITESPACE-ONLY in the empty state — a polished rectangle with no content (showSrsReview early-returns with no empty-state)');
-      assert(fnSeed.srsBody.length > 0, 'Review Cards view is blank even when cards are due');
-      assert(/araña|hola|spanish/i.test(fnSeed.srsBody), `seeded Review Cards did not render a card: "${fnSeed.srsBody.slice(0, 40)}"`);
+      assert(okEmptyState(fnEmpty.srsBody),
+        `Review Cards 0-state lacks a message+CTA (POLISH P0): text="${fnEmpty.srsBody.text.slice(0, 50)}" hasCTA=${fnEmpty.srsBody.cta}`);
+      assert(fnSeed.srsBody.text.length > 0 && /araña|hola|spanish/i.test(fnSeed.srsBody.text),
+        `seeded Review Cards did not render a card: "${fnSeed.srsBody.text.slice(0, 40)}"`);
     });
 
-    await test('Stats/Progress renders content (empty → message, seeded → real stats)', () => {
-      assert(fnEmpty.progressBody.length > 0, 'Stats view is blank in the empty state (no empty-state message)');
-      assert(fnSeed.progressBody.length > 0, 'Stats view is blank when seeded');
-      assert(/session|streak|minute/i.test(fnSeed.progressBody), `seeded Stats did not render real stats: "${fnSeed.progressBody.slice(0, 40)}"`);
+    await test('Stats/Progress: empty = status+reason+CTA (not a void); seeded = real stats', () => {
+      assert(fnEmpty.progressBody.text.length > 0, 'Stats empty state is whitespace-only (a blank void)');
+      assert(okEmptyState(fnEmpty.progressBody),
+        `Stats empty state lacks a message+CTA (POLISH P0): text="${fnEmpty.progressBody.text.slice(0, 50)}" hasCTA=${fnEmpty.progressBody.cta}`);
+      assert(fnSeed.progressBody.text.length > 0 && /session|streak|minute/i.test(fnSeed.progressBody.text),
+        `seeded Stats did not render real stats: "${fnSeed.progressBody.text.slice(0, 40)}"`);
     });
 
     // ════════════════════════════════════════════════════════════════════════
