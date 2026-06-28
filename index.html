@@ -4925,19 +4925,24 @@ function queueAnnotation(tutorText, turnBubbleId, lang, apiKey) {
 async function drainAnnotationQueue() {
   if (annotationRunning || annotationQueue.length === 0) return;
   annotationRunning = true;
-  while (annotationQueue.length > 0) {
-    const job = annotationQueue.shift();
-    // Wait for idle moment so we don't compete with audio
-    await new Promise(resolve => {
-      if ('requestIdleCallback' in window) {
-        requestIdleCallback(resolve, { timeout: 3000 });
-      } else {
-        setTimeout(resolve, 200);
-      }
-    });
-    await analyzeAndAnnotate(job.tutorText, job.turnBubbleId, job.lang, job.apiKey);
+  try {
+    while (annotationQueue.length > 0) {
+      const job = annotationQueue.shift();
+      // Wait for idle moment so we don't compete with audio
+      await new Promise(resolve => {
+        if ('requestIdleCallback' in window) {
+          requestIdleCallback(resolve, { timeout: 3000 });
+        } else {
+          setTimeout(resolve, 200);
+        }
+      });
+      await analyzeAndAnnotate(job.tutorText, job.turnBubbleId, job.lang, job.apiKey);
+    }
+  } finally {
+    // Always release the lock. If anything above throws, leaving this true would
+    // permanently wedge the queue and kill annotations for the rest of the session.
+    annotationRunning = false;
   }
-  annotationRunning = false;
 }
 
 // ── Timer ──
@@ -4966,7 +4971,8 @@ function showSession() {
   document.getElementById('transcript').innerHTML = '';
   // Load previously learned words for this language
   const saved = localStorage.getItem('watson_cheat_' + selectedLang);
-  cheatWords = saved ? JSON.parse(saved) : [];
+  try { cheatWords = saved ? JSON.parse(saved) : []; }
+  catch (e) { console.warn('cheat-sheet load failed (corrupt data) — starting fresh', e); cheatWords = []; }
   // Clean out any non-target-language entries from previous buggy sessions
   if (selectedLang === 'japanese') {
     cheatWords = cheatWords.filter(w => /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/.test(w.term) && w.meaning !== '...');
@@ -5626,8 +5632,13 @@ function addCheatWord(term, meaning, reading, romaji) {
   }
   cheatWords.push({ term, meaning: meaning || '', reading: reading || '', romaji: romaji || '' });
   renderCheatSheet();
-  // Persist to localStorage
-  localStorage.setItem('watson_cheat_' + (selectedLang || 'default'), JSON.stringify(cheatWords));
+  // Persist to localStorage. Guard QuotaExceededError on long-running PWAs: keep the
+  // in-memory cheat sheet working and warn, rather than firing the generic global error toast.
+  try {
+    localStorage.setItem('watson_cheat_' + (selectedLang || 'default'), JSON.stringify(cheatWords));
+  } catch (e) {
+    console.warn('cheat-sheet persist failed (storage full?) — kept in memory', e);
+  }
   // Auto-open the panel on first word
   if (cheatWords.length === 1) {
     document.getElementById('cheatSheet').classList.add('visible');
@@ -5716,16 +5727,21 @@ Tutor said: "${tutorText}"`;
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
       { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }) }
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: 'application/json' } }) }
     );
+    if (!response.ok) return;          // 429/5xx → skip this turn cleanly (annotation is non-blocking)
     const data = await response.json();
     if (data.error) return;
 
     let raw = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    if (raw.startsWith('```')) raw = raw.split('\n', 2)[1]?.split('```')[0] || '{}';
-    raw = raw.trim();
+    // responseMimeType usually returns bare JSON, but strip a ```json fence defensively.
+    // (The old single-line split() truncated any multi-line fenced JSON → silent parse fail.)
+    raw = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
 
-    const result = JSON.parse(raw);
+    let result;
+    try { result = JSON.parse(raw); }
+    catch (e) { console.warn('annotation: malformed JSON, skipping turn', e); return; }
 
     // Add vocab to cheat sheet
     const vocabItems = [];
