@@ -4655,7 +4655,10 @@ async function startSession() {
     if (sc.inputTranscription?.text) addTranscript('user', sc.inputTranscription.text, settings.name);
     if (sc.outputTranscription?.text) {
       addTranscript('tutor', sc.outputTranscription.text, lang.name);
-      currentTutorTurn += ' ' + sc.outputTranscription.text;
+      // Same join as the bubble: fragments already carry spacing. The old inserted ' '
+      // garbled the tutor-turn text handed to queueAnnotation()/convertWithKuroshiro()
+      // (→ bad tokens, wrong vocab). appendTranscriptFragment also tolerates cumulative.
+      currentTutorTurn = appendTranscriptFragment(currentTutorTurn, sc.outputTranscription.text);
     }
     // When tutor finishes speaking, process the full turn
     if (sc.turnComplete && currentTutorTurn.trim()) {
@@ -4875,15 +4878,51 @@ let lastSender = null, lastBubble = null, turnCounter = 0;
 // (B5) escapeHtml is defined once, later in this script — the duplicate that used
 // to live here was dead (a same-scope redeclaration the later one always shadowed).
 
+// Combine one streamed transcription fragment with the text accumulated so far.
+// Gemini 2.5 Live delivers transcription INCREMENTALLY — each frame is a new piece that
+// already carries its own spacing (" Ho","w"," are" → " How are"), so the default is a
+// raw concat (the old `prev + ' ' + frag` inserted spurious spaces that split words and
+// garbled both the on-screen transcript and the text fed to annotation/kuroshiro → wrong
+// vocab/cards). If a future build delivers CUMULATIVE partials instead (each frame =
+// full-text-so-far, e.g. "Je","Je vou","Je voudrais"), the startsWith() check detects it
+// and replaces rather than duplicating. Correct under either delivery model.
+function appendTranscriptFragment(prev, frag) {
+  prev = prev || '';
+  frag = (frag == null) ? '' : String(frag);
+  if (prev && frag.startsWith(prev)) return frag;   // cumulative partial → replace
+  return prev + frag;                               // incremental fragment → concatenate
+}
+
+// Pure join of the ordered inputTranscription/outputTranscription .text values for ONE
+// turn → the final utterance. Exposed on window for the transcription-integrity test.
+function joinTranscriptionFragments(frames) {
+  return (Array.isArray(frames) ? frames : [])
+    .reduce((acc, f) => appendTranscriptFragment(acc, f), '')
+    .trim();
+}
+if (typeof window !== 'undefined') window.joinTranscriptionFragments = joinTranscriptionFragments;
+
 function addTranscript(role, text, name) {
-  transcripts.push({ role, text, name, time: new Date().toISOString() });
   const container = document.getElementById('transcript');
   if (role === lastSender && lastBubble) {
-    lastBubble.innerHTML += ' ' + escapeHtml(text);
-    // B6: track the raw (un-annotated) turn text alongside the rendered HTML, so the
-    // JP ruby-rewrite path can rebuild from this and never re-read already-annotated
-    // innerHTML (which caused double/malformed <ruby> on multi-chunk JP turns).
-    lastBubble.dataset.raw = (lastBubble.dataset.raw || '') + ' ' + text;
+    // Gemini 2.5 Live streams transcription INCREMENTALLY, and each fragment already
+    // carries its own spacing (e.g. " Ho","w"," are" → " How are"). Concatenate RAW:
+    // inserting a separator here split words and doubled spaces ("Ho w  are"), which
+    // garbled both the on-screen user/tutor transcript AND — via data-raw and the
+    // currentTutorTurn accumulator — the text fed to annotation + kuroshiro, producing
+    // wrong word breakdowns, wrong vocab, and wrong review cards.
+    const prevRaw = lastBubble.dataset.raw || '';
+    lastBubble.dataset.raw = appendTranscriptFragment(prevRaw, text);
+    // B6: data-raw is the canonical un-annotated text; the JP ruby-rewrite path rebuilds
+    // from it rather than re-reading already-annotated innerHTML. Render the delta only
+    // (escapeHtml(prev)+escapeHtml(delta) === escapeHtml(prev+delta)), so we append rather
+    // than re-set innerHTML — that preserves any annotation already inserted on this bubble.
+    lastBubble.innerHTML += escapeHtml(lastBubble.dataset.raw.slice(prevRaw.length));
+    // Merge consecutive same-role fragments into ONE transcript record (not one row per
+    // fragment) so the text-only review / convoText sees whole utterances, not shards.
+    const last = transcripts[transcripts.length - 1];
+    if (last && last.role === role) last.text = lastBubble.dataset.raw;
+    else transcripts.push({ role, text, name, time: new Date().toISOString() });
   } else {
     turnCounter++;
     const tid = 'turn-' + turnCounter;
@@ -4891,11 +4930,12 @@ function addTranscript(role, text, name) {
     div.className = `msg ${role}`;
     div.innerHTML = `<div class="sender">${name}</div><div class="bubble" data-turn-id="${tid}"></div>`;
     const bubble = div.querySelector('.bubble');
-    bubble.innerHTML = escapeHtml(text);
     bubble.dataset.raw = text;            // B6: canonical raw text for this bubble
+    bubble.innerHTML = escapeHtml(text);
     container.appendChild(div);
     lastBubble = bubble;
     lastSender = role;
+    transcripts.push({ role, text, name, time: new Date().toISOString() });
   }
   container.scrollTop = container.scrollHeight;
 }
