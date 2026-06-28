@@ -4675,8 +4675,17 @@ async function startMic() {
       ws.send(JSON.stringify({
         realtimeInput: { mediaChunks: [{ mimeType: 'audio/pcm', data: arrayBufferToBase64(event.data.pcm) }] }
       }));
-      // Buffer audio for post-session review (all languages)
-      sessionAudioChunks.push(new Int16Array(event.data.pcm));
+      // (P1) Buffer raw PCM for post-session review ONLY when Opus isn't actively
+      // recording. Opus (MediaRecorder) is the primary review/download source; the
+      // raw-PCM buffer (~1.9 MB/min → ~57 MB/30 min) is just a WAV fallback, consumed
+      // by generateReview() and downloadSessionAudio() and only when Opus is absent.
+      // Keeping both in parallel wasted the PCM the whole session. If MediaRecorder
+      // construction threw (mediaRecorder === null, ~L4703) or it isn't actively
+      // recording, we MUST still buffer so the WAV fallback keeps yielding a review.
+      // Cheap state read, no allocation, on the per-frame mic hot path.
+      if (!mediaRecorder || mediaRecorder.state !== 'recording') {
+        sessionAudioChunks.push(new Int16Array(event.data.pcm));
+      }
     }
   };
   source.connect(workletNode);
