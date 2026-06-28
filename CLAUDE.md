@@ -1,75 +1,174 @@
 # Watson Tutor
 
-Welcome! Watson Tutor is a free voice conversation app that helps you practice a new language by talking with an AI tutor. You speak, it listens, it corrects you in real time, and at the end you get a review of everything you learned. Then Claude (that's me) turns that review into flashcards so you never forget.
+Watson Tutor is a single-page voice app for practicing a language by talking with an AI tutor.
+You speak, Gemini Live talks back in real time, the screen annotates what the tutor says, and at
+the end you get an audio-based debrief plus a deck of review cards — all inside the app.
 
-No accounts, no subscriptions, no data leaving your computer. Everything runs locally.
+**This whole app is one file: `index.html`.** Everything below is implemented there (~6700 lines of
+inline JS). The Python files just serve it (`serve.py` / `run.sh`); `make_cards.py` is a legacy
+side-tool (see the bottom). When in doubt, the code in `index.html` is the source of truth — grep it.
+
+**Privacy (the honest version):** Watson is **local-first** — your Gemini API key lives only in your
+browser's `localStorage` (`watson_api_key`) and is **never synced**. But "nothing ever leaves your
+computer" is **not** strictly true: the tutor's audio runs through Google's Gemini API, and there is an
+**optional Google sign-in** that syncs your progress (name, level, sessions, review cards, learning
+profile, preferences) across devices via Firebase/Firestore. Sign-in is off until you click it. Your
+API key is excluded from that sync.
 
 ---
 
-## First-Time Setup
+## How It Actually Works
 
-Follow these steps once. After that, you just open the app and start talking.
+The real pipeline, end to end:
 
-### 1. Get a Gemini API Key (free)
+1. **Talk** — Pick a language, hit start. A WebSocket to the Gemini Live API streams your mic up and the
+   tutor's voice back. Each tutor turn gets **live on-screen annotation** (vocab, pronunciation,
+   word-by-word breakdown) that runs in idle time so it never blocks the audio.
+2. **End Session** (`endSession`, index.html:4823) — Watson:
+   - saves a session record (for ranks/streaks/achievements),
+   - generates an **audio-based review** (`generateReview`, :4845) by sending the session's recorded
+     **Opus audio** (WAV fallback) to Gemini for a real debrief,
+   - auto-downloads that review as `~/Downloads/watson_{language}_review_{date}.md`,
+   - builds **in-app review cards** from the session's vocabulary and enriches them in the background.
+3. **Review Cards** — An in-app spaced-repetition deck (the "Review Cards" screen). No external app.
 
-This is how Watson connects to Google's AI for voice conversations.
+There is **no external Anki step in the normal flow.** Cards live in the browser (`localStorage`,
+optionally Firebase-synced), not in Anki. The old "open Claude and say 'make my cards'" workflow is
+**dead** — see the legacy note at the bottom.
 
-- Go to https://aistudio.google.com/apikey
-- Sign in with any Google account
-- Click "Create API Key"
-- Copy the key somewhere safe (you'll paste it into the app later)
+---
 
-### 2. Install Python 3 (if you don't have it)
+## The Tutors (8 languages)
 
-Open a terminal (press **Ctrl+Alt+T**, or search "Terminal" in Activities) and type:
+Defined in `LANGS` (index.html:3957). Each has a named persona, a Gemini **voice**, and language rules:
 
+| Language | Tutor    | Voice   |
+|----------|----------|---------|
+| Spanish  | Lorenzo  | `Orus`  |
+| Arabic   | Khalid   | `Orus`  |
+| Russian  | Dmitry   | `Orus`  |
+| Japanese | Keita    | `Orus`  |
+| Korean   | Minji    | `Kore`  |
+| French   | Camille  | `Aoede` |
+| English  | Emma     | `Aoede` |
+| Chinese  | Wei      | `Orus`  |
+
+The voice is **per language** — it is *not* one voice for all. (`Orus` for ES/AR/RU/JA/ZH, `Kore` for
+Korean, `Aoede` for French/English.)
+
+---
+
+## The Real Systems (all built-in, not "modules to build")
+
+### Adaptive CEFR lesson engine
+`CURRICULUM` (index.html:3879) + `buildLessonPrompt` (:4034). **8 levels × 4 units** = 32 topics,
+mapped to CEFR A1–B2: `newcomer` (A1 lower) → `traveler` → `local` → `resident` → `storyteller` →
+`debater` → `insider` → `confidant` (B2 upper). `LEVEL_ORDER` (:3954) is the ladder.
+
+`buildLessonPrompt` assembles the system prompt per session and injects:
+- **First-session level assessment** — on a language's first session it tells the tutor to *escalate*
+  difficulty conversationally ("do NOT ask 'what's your level?'") and infer the level in 3–4 exchanges.
+  `generateReview` then parses an `ASSESSED_LEVEL:` line out of the debrief and stores it (first 3
+  sessions per language).
+- **Struggled words** — cards with `lapses > 0`, to weave back in silently.
+- **Mastered words** — cards with `stability > 10`, to build on.
+- **Gap analysis** + rolling **weekly / monthly insights** from the learning profile.
+- **Mode**: guided (default), freeform, or a specific topic the user picked.
+
+### Live annotation "copilot"
+`analyzeAndAnnotate` (index.html:5474) — a **second Gemini call per tutor turn** (model
+`gemini-2.5-flash`) returning JSON: vocabulary, a pronunciation line, and a word-by-word breakdown,
+tailored per language. It's **idle-gated** through `annotationQueue` / `drainAnnotationQueue` (:4762)
+using `requestIdleCallback`, so it never competes with the live audio. Discovered vocab is fed into
+the per-language cheat sheet (`watson_cheat_{lang}`), which is what review cards are built from.
+
+**Japanese is special:** when the local **kuroshiro** Web Worker is ready (`kuroshiroReady`), JA turns
+are annotated **locally** — furigana + romaji + word tokens + dictionary meanings, off the main thread
+(index.html:4547) — and the Gemini annotation call is skipped. Gemini only handles JA if kuroshiro
+isn't ready (fallback) and is the primary path for the other seven languages.
+
+### Audio-based review
+`generateReview` (index.html:4845) prefers the session's **Opus** recording (`getSessionOpusBlob`,
+< 20 MB), falling back to a built WAV (< 15 MB), and sends the **actual audio** to `gemini-2.5-flash`
+for the debrief — deliberately *not* the Live API's text transcript (it's noisy ASR). If no audio was
+captured, it falls back to a text-only review. Pitch/pronunciation feedback is folded into this single
+audio review (per-language hints for JA/AR/RU/ES).
+
+### In-app SRS (the review deck)
+- `SRS_KEY = 'watson_srs_cards'` (index.html:6158), stored in `localStorage`.
+- `generateSrsCardsFromSession` (:6211) — on End Session, turns the cheat-sheet words into cards
+  (deduped by `word|lang`), each with `stability` / `difficulty` / `due` / `reps` / `lapses`.
+- `enrichSrsCards` (:6440) — background call to **`gemini-2.0-flash`** (JSON mode) that fills in
+  etymology, a vivid mnemonic, and an example sentence, plus a `gap_analysis` it feeds back into the
+  learning profile.
+- `scheduleSrsCard` (:6176) — an **FSRS-style** scheduler (stability × rating multiplier, difficulty
+  drift, next-due in days). Ratings: 1 = Forgot, 2 = Hard, 3 = Good, 4 = **Elementary** (the "easy"
+  button, Sherlock-flavored). The Review screen (`showSrsReview`, :6529) takes keyboard 1–4.
+- Cards are in `SYNC_KEYS`, so they sync across devices (merged by word, newest review wins) when
+  Google sign-in is on.
+
+### Cumulative learning profile + periodic analysis
+`watson_learning_profile` tracks weaknesses, strengths, gap history, error trend, and current
+level/unit. `runWeeklyAnalysis` (every 7 sessions) and `runMonthlyAnalysis` (every 30 sessions) — both
+**`gemini-2.0-flash`** — summarize trends into `weeklyInsight` / `monthlyInsight`, which
+`buildLessonPrompt` injects back into future sessions.
+
+### Gamification (the Sherlock layer)
+- **Ranks** (`RANKS`, :5635) — a 6-tier ladder per language (e.g. Spanish: Forastero → … → *Elementary*
+  at 100 sessions / 500 words). **Note:** ranks are only defined for **Spanish, Japanese, Arabic,
+  Russian** — Korean/French/English/Chinese currently have **no rank ladder** (`getRankForLang`
+  returns null for them).
+- **Evidence Board** (achievements, :5814/5845), **gaslight-lamp streaks**, **Watson's Observations**,
+  and the **Case Board** sidebar.
+- **The "Elementary" ending** (`checkElementaryRank` → `showElementaryEnding`, :5930) — a one-time
+  typewriter screen signed "— Watson" when you hit the top rank ("Elementary, my dear Watson"). Fires
+  only for the four ranked languages; flagged via `watson_elementary_shown_{lang}`.
+
+### Firebase cloud sync (optional)
+Imports at the top of `index.html` (Firebase 11.4.0 app/auth/firestore). Google sign-in via
+popup/redirect; data written to Firestore `users/{uid}`. `SYNC_KEYS` (:35) is what syncs — name, level,
+default mode, sessions, review cards, learning profile — plus per-language patterns (`watson_mode_`,
+`watson_cheat_`, `watson_srs_gap_`, `watson_elementary_shown_`, `watson_media_`). **`watson_api_key` is
+deliberately not in that list.** Merge strategy is newest-`_updatedAt`-wins, with custom union merges
+for cards and sessions. The committed `firebaseConfig.apiKey` is a normal (non-secret) Firebase **web**
+key, so sync is live out of the box for anyone who signs in.
+
+### Models in use (one place to see them all)
+
+| Use | Model | Where |
+|-----|-------|-------|
+| Live voice conversation | `gemini-2.5-flash-native-audio-preview-12-2025` | index.html:4500 |
+| Session review (audio debrief) | `gemini-2.5-flash` | :4923 |
+| Live per-turn annotation | `gemini-2.5-flash` | :5530 |
+| SRS card enrichment | `gemini-2.0-flash` | :6464 |
+| Weekly / monthly profile analysis | `gemini-2.0-flash` | :6381 / :6422 |
+
+⚠️ The enrichment + profile-analysis paths use **`gemini-2.0-flash`** while everything else is on
+**2.5**. This looks like an unintended inconsistency (an older model left in three functions) rather
+than a deliberate choice — worth reconciling.
+
+> Two functions, `analyzePitchAccent` (:5020) and `fetchWordMeanings` (:5590), are defined but **never
+> called** — dead code superseded by the audio review and the kuroshiro/Gemini annotation paths. Don't
+> document them as live features; consider deleting them.
+
+---
+
+## First-Time Setup (Linux)
+
+You need a Gemini API key, Python 3, and (for Japanese only) the local dictionary. That's it for the
+voice app — Anki/edge-tts are **not** required (they belong to the legacy card script).
+
+### 1. Get a Gemini API key (free)
+- https://aistudio.google.com/apikey → sign in → **Create API Key** → copy it.
+
+### 2. Python 3 (you almost certainly have it)
 ```
 python3 --version
 ```
+If missing: `sudo apt update && sudo apt install python3`.
 
-If you see a version number like `Python 3.x.x`, you're good. Ubuntu ships Python 3
-by default, so you almost certainly already do. If not:
-
-```
-sudo apt update && sudo apt install python3
-```
-
-### 3. Install Anki (free flashcard app)
-
-- Download from https://apps.ankiweb.net/
-- Install and open it
-
-### 4. Install the AnkiConnect Plugin
-
-This lets Claude send flashcards directly into Anki.
-
-- In Anki, go to **Tools** > **Add-ons** > **Get Add-ons...**
-- Paste this code: `2055492159`
-- Click OK, then restart Anki
-
-### 5. Install edge-tts (text-to-speech for flashcards)
-
-edge-tts is only needed for Spanish/Arabic/Russian flashcard audio (Japanese uses gTTS),
-so you can set it up later — it isn't required for the voice conversation itself.
-
-Recent Ubuntu blocks `pip install` into the system Python (the "externally-managed-environment"
-error, PEP 668), so install edge-tts in its own isolated environment with **pipx**:
-
-```
-sudo apt install pipx
-pipx ensurepath
-pipx install edge-tts
-```
-
-Open a new terminal afterward so `edge-tts` is on your PATH. (A virtualenv works too if you
-prefer: `python3 -m venv ~/.venvs/watson && ~/.venvs/watson/bin/pip install edge-tts`.)
-
-### 6. Download the Japanese Dictionary (only if learning Japanese)
-
-This is a one-time download for Japanese reading support. Skip this if you're learning Spanish, Arabic, or Russian.
-
-In Terminal, run these lines:
-
+### 3. Japanese dictionary (only if learning Japanese)
+One-time download for the local kuroshiro reading support. Skip for other languages.
 ```
 cd ~/watson-tutor && mkdir -p dict && cd dict
 for f in base.dat.gz cc.dat.gz check.dat.gz tid.dat.gz tid_map.dat.gz tid_pos.dat.gz unk.dat.gz unk_char.dat.gz unk_compat.dat.gz unk_invoke.dat.gz unk_map.dat.gz unk_pos.dat.gz; do
@@ -78,267 +177,112 @@ done
 cd ~/watson-tutor
 ```
 
-### 7. Start the Server
-
-Every time you want to use Watson, open a terminal and run:
-
+### 4. Start the server
 ```
 cd ~/watson-tutor && python3 serve.py
 ```
+Serves on http://localhost:8787 with correct content types (use this, not `python3 -m http.server`,
+which mislabels some assets). Leave the terminal open. Or run `./run.sh` (or launch **Watson Tutor**
+from your apps menu), which starts the server and opens the browser for you.
 
-This serves the app on http://localhost:8787 with the correct content types — use it
-instead of `python3 -m http.server`, which mislabels some assets. Leave this terminal
-window open while you use the app; closing it stops the server.
-
-Or just run `./run.sh` (or launch **Watson Tutor** from your apps menu), which starts the
-server and opens your browser to the app for you.
-
-### 8. Open Watson Tutor
-
-Open **Firefox** or **Chrome** and go to:
-
-```
-http://localhost:8787
-```
-
-Paste your Gemini API key in the settings. Pick your language. Start talking!
+### 5. Open it
+Open **Firefox** or **Chrome** → http://localhost:8787 → paste your Gemini API key in settings → pick a
+language → start talking. (Optional: click "Sign in with Google" to sync across devices.)
 
 ---
 
-## Your Daily Workflow
+## Daily Workflow
 
-Using Watson is three steps:
+1. **Talk** — open the app, pick a language, have a conversation as long as you like. The tutor corrects
+   you and teaches vocabulary, annotated live on screen.
+2. **End Session** — Watson generates the audio debrief, auto-saves the review `.md` to `~/Downloads/`,
+   and adds the session's new words to your **Review Cards** deck (enriched in the background).
+3. **Review Cards** — open the in-app deck and rate each card (Forgot / Hard / Good / Elementary). The
+   scheduler handles the rest.
 
-1. **Talk** — Open Watson Tutor in your browser, pick your language, and have a conversation. Talk for as long as you want (10 minutes, 30 minutes, whatever feels right). The tutor will correct your grammar and teach you new words as you go.
-
-2. **End the session** — Click "End Session." Watson will generate a review of everything you practiced and automatically save it to your Downloads folder.
-
-3. **Make your flashcards** — Open Claude and say **"make my cards"**. Claude will find your review, create flashcards with audio pronunciation, and send them straight into Anki. Done.
-
-That's it. Talk, end, "make my cards."
-
----
-
-## How Flashcard Generation Works
-
-This section is for Claude (the AI reading this file). When the user says "make my cards," "process my review," or anything similar, follow this process:
-
-### Find the Review File
-
-The app auto-downloads reviews to ~/Downloads/ with the pattern `watson_{language}_review_{date}.md`. Run:
-
-```bash
-ls -t ~/Downloads/watson_*_review_*.md | head -1
-```
-
-Read that file. If nothing is found, ask the user to paste the review text.
-
-### Extract and Build Cards
-
-From the review, pull out vocabulary and grammar corrections. For each card, generate:
-
-- **word**: the target language word or phrase
-- **meaning**: English translation
-- **pos**: part of speech
-- **etymology**: root/prefix/suffix breakdown, connecting to English/Latin/Greek cognates where possible
-- **mnemonic**: a vivid, memorable association (use the style the user prefers — ask on first use)
-- **context**: an example sentence in the target language with the word bolded
-
-### Generate Audio
-
-Use the correct voice for each language:
-
-| Language | Tool | Command |
-|----------|------|---------|
-| Spanish | edge-tts | `edge-tts --voice es-MX-JorgeNeural --text "word" --write-media filename.mp3` |
-| Arabic | edge-tts | `edge-tts --voice ar-SA-HamedNeural --text "word" --write-media filename.mp3` |
-| Russian | edge-tts | `edge-tts --voice ru-RU-DmitryNeural --text "word" --write-media filename.mp3` |
-| Japanese | gTTS | `python3 -c "from gtts import gTTS; gTTS('word', lang='ja').save('filename.mp3')"` |
-
-Note: Spanish uses the Mexican voice (JorgeNeural), not Chilean.
-
-### Push to Anki via AnkiConnect
-
-AnkiConnect runs on localhost:8765 when Anki is open.
-
-1. **Store audio**: Use `storeMediaFile` with the base64-encoded mp3
-2. **Create note**: Use `addNote` with:
-   - Deck: `Watson::Languages::{Language}`
-   - Model: `Basic`
-   - Tags: `watson-tutor`, `watson-{language}`, today's date
-
-### Card HTML Format
-
-```html
-<!-- Front -->
-[sound:watson_spanish_araña.mp3]
-<div style="font-size:50px;font-weight:bold;text-align:center;">araña</div>
-
-<!-- Back -->
-<div style="font-size:28px;"><b>araña</b> — spider</div>
-<div style="font-size:16px;color:#888;"><i>noun, feminine</i></div>
-<hr>
-<div style="font-size:18px;"><b>Etymology:</b> From Latin aranea...</div>
-<div style="font-size:18px;"><b>Mnemonic:</b> ...</div>
-<div style="font-size:16px;margin-top:8px;"><b>Context:</b> La <b>araña</b> vive en el jardín.</div>
-```
-
----
-
-## Instructions for Claude: Personalization
-
-You are this person's personal language tutor assistant. Here is how to behave:
-
-### On First Interaction
-
-Ask the user:
-1. What's your name?
-2. What language are you learning?
-3. What's your level (beginner, intermediate, advanced)?
-4. What kind of memory tricks work best for you? (funny, visual, story-based, etc.)
-
-Save all of this to your memory system.
-
-### Over Time
-
-- Track which words they get wrong repeatedly and emphasize those
-- Note grammar patterns they struggle with
-- Adjust card difficulty to their level
-- Remember their preferences without being asked
-
-### Privacy
-
-- Never send their data anywhere. Everything stays on their computer.
-- The Gemini API key is theirs. The Anki deck is theirs. You just help process.
-- Do not store API keys in memory or files.
-
----
-
-## The Full Watson System (Optional Advanced Features)
-
-Watson Tutor is the voice conversation app. But there's a much larger system that can be built around it. When onboarding a new user, **explain these modules and ask which ones they want:**
-
-### Core (included, ready to use)
-- **Voice Tutor** — Real-time conversation with AI tutors (Lorenzo for Spanish, Khalid for Arabic, Dmitry for Russian, Keita for Japanese)
-- **Session Reviews** — Auto-generated debrief after each session with mistakes, vocabulary, and pronunciation analysis
-- **Anki Card Generation** — Claude processes reviews into flashcards with audio, etymology, and mnemonics
-- **Progress Tracking** — Ranks, streaks, achievements, CEFR skill bars
-
-### Optional Modules (ask the user if they want these)
-
-**1. Adaptive Lesson Plans**
-Watson can generate personalized lesson plans based on your weak points and CEFR level. Instead of random conversation, the tutor steers toward topics that practice what you need. Requires: watson-plan script + watson-voice-context.json. Ask: "Do you want structured lessons or just freeform conversation?"
-
-**2. The Irregulars (Data Scraping Pipeline)**
-Automated scrapers ("the Irregulars" — Sherlock reference) can pull data from school platforms (Moodle, Canvas, Mastering Chemistry, etc.) and feed it into the study system. This is custom per-person and requires Playwright browser automation. Ask: "Do you have online school platforms you want to scrape data from?"
-
-**3. Screenpipe / Sam (Audio Capture)**
-Captures audio from podcasts, lectures, or media you consume, transcribes it, and extracts vocabulary for Anki cards. Uses Whisper for transcription. Ask: "Do you listen to content in your target language that you'd want to capture and study from?"
-
-**4. Morning Dashboard**
-An HTML dashboard that shows at wake-up with today's schedule, study priorities, weather, and Watson's observations. Runs on cron. Ask: "Do you want a morning briefing screen?"
-
-**5. Moriarty (Accountability Agent)**
-Compares what you committed to do vs what you actually did. Tracks consistency. Named after Sherlock's adversary. Ask: "Do you want an accountability system that tracks your commitments?"
-
-**6. Vik (Context Database)**
-A persistent knowledge base (OpenViking) that stores everything Watson learns about you across sessions. Ask: "Do you want a long-term memory system beyond what Claude already provides?"
-
-**7. Pronunciation Analysis**
-Post-session analysis of your pronunciation patterns. For Japanese, includes pitch accent feedback. For Arabic, emphatic consonant analysis. Built into the review system. Ask: "Is pronunciation a priority for you?"
-
-**8. Japanese Visual Annotations**
-Real-time furigana (readings above kanji), romaji, and word-by-word breakdown during Japanese conversations. Requires local dictionary files (~7MB) and kuroshiro Web Worker. Ask: "Are you learning Japanese? Do you want visual kanji breakdowns during conversation?"
-
-### Privacy Levels (ask the user)
-
-Different users have different comfort levels. Ask on first setup:
-
-**Level 1 — Minimal (default)**
-- API key stored in browser localStorage only
-- Session reviews saved to ~/Downloads/
-- No screen capture, no scraping, no background processes
-- Everything stays on their machine
-
-**Level 2 — Enhanced**
-- Watson-voice-context.json tracks learning progress across sessions
-- Claude remembers weak points, vocabulary, and preferences in memory
-- Lesson plans adapt based on past performance
-- Still fully local, no data leaves the machine
-
-**Level 3 — Full Integration**
-- Screenpipe audio capture for immersion content
-- Browser automation for school platform scraping
-- Cron jobs for automated pipelines
-- Morning dashboard
-- Full Sherlock agent architecture (Watson, Irregulars, Moriarty)
-
-Ask: "How much do you want Watson integrated into your workflow? Just the voice tutor, or the full system?"
-
-### How to Onboard a New User
-
-When someone opens Claude Code in the watson-tutor directory for the first time:
-
-1. Welcome them warmly. Explain Watson Tutor in one sentence: "A free AI voice tutor that helps you practice languages with real-time corrections and flashcards."
-2. Ask their name, what language they're learning, and their level.
-3. Walk through the setup checklist (API key, Anki, edge-tts, server).
-4. **Explain the optional modules above.** Ask which ones interest them. Don't overwhelm — start with Core and add modules as they want them.
-5. Ask about privacy level — do they want minimal, enhanced, or full integration?
-6. Save everything to memory so you remember for next time.
-7. Help them do their first session.
+No "make my cards" step. No Anki. It's all in the app.
 
 ---
 
 ## Troubleshooting
 
-**"python3 not found"** — Install it with `sudo apt install python3`
+**"python3 not found"** — `sudo apt install python3`.
 
-**"externally-managed-environment" when installing edge-tts** — Ubuntu blocks pip from writing to the system Python. Use pipx instead (see step 5): `sudo apt install pipx && pipx install edge-tts`.
+**Server won't start ("Address already in use")** — something else holds port 8787. Stop it with
+`fuser -k 8787/tcp` (or `ss -ltnp | grep 8787` to see what), then restart. The port is set near the
+bottom of `serve.py`.
 
-**AnkiConnect not responding** — Make sure Anki is open. The plugin only works while Anki is running.
+**No annotations / no review** — both need a valid Gemini API key in settings. The free tier is small
+(~20 text-gen requests/day on Flash); the Live API WebSocket has separate quota.
 
-**No review file found** — Make sure you clicked "End Session" in Watson before asking Claude to make cards. The file should be in your Downloads folder.
+**Japanese furigana missing** — the local `dict/` files must be present (step 3) for the kuroshiro
+worker; without them JA falls back to Gemini annotation.
 
-**Server won't start ("Address already in use")** — Something is already using port 8787. Stop it with `fuser -k 8787/tcp` (or run `ss -ltnp | grep 8787` to see what it is), then start the server again. The port is set near the bottom of `serve.py` if you ever need to change it.
+---
+
+## Legacy: `make_cards.py`
+
+`make_cards.py` is the **old** card pipeline: it parses a downloaded review `.md`, generates audio
+(edge-tts for ES/AR/RU/KO/FR/EN/ZH, gTTS for JA), and pushes notes into **Anki via AnkiConnect**
+(`localhost:8765`). It's **superseded by the in-app SRS deck** and is not part of the app runtime —
+the browser app never calls it. Keep it only if you specifically want cards inside desktop Anki; it
+needs Anki + the AnkiConnect add-on + edge-tts installed, none of which the voice app requires.
+
+---
+
+## NOT in this repo — historical / other project
+
+The earlier docs described a much larger "Watson System" — **the Irregulars** (school-platform
+scrapers), **Moriarty** (accountability agent), **Vik / OpenViking** (context DB), **Screenpipe / Sam**
+(audio capture), a **Morning Dashboard**, and tiered "privacy levels." **None of that exists in this
+repository.** It was a separate (Mac-era) system. Do not present those as features of Watson Tutor or
+offer to "enable" them here — this repo is the voice tutor (`index.html`) and its server, nothing more.
 
 ---
 
 ## Technical Knowledge (for Claude — learned from building this system)
 
-These are hard-won lessons. Read them before making any changes to the app.
+These are hard-won lessons. Read them before changing the app.
 
 ### Gemini Live API
-- **NEVER use `contextWindowCompression` in the WebSocket setup.** It causes 10-30 second response delays. The voice works fine without it.
-- The WebSocket URL is: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key={KEY}`
-- Audio format: input 16kHz PCM mono, output 24kHz PCM mono
-- Transcriptions are a side channel (`inputAudioTranscription`, `outputAudioTranscription`) — they come separately from the audio
-- The `Orus` voice works well for all languages
-- Free tier: ~20 requests/day for text generation (Flash). Live API WebSocket uses separate quota.
-- Paid tier is cheap (~$0.55/day for 35 min of conversation)
+- **NEVER use `contextWindowCompression` in the WebSocket setup.** It causes 10–30 second response
+  delays. The voice works fine without it. (The code correctly omits it.)
+- The WebSocket URL is: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key={KEY}` (index.html:4489)
+- Audio format: input 16kHz PCM mono, output 24kHz PCM mono.
+- Transcriptions are a side channel (`inputAudioTranscription`, `outputAudioTranscription`) — they
+  arrive separately from the audio, and the input ASR is noisy (hence audio-based review).
+- Voices are **per language** (see the tutor table) — there is no single voice that's right for all.
+- Free tier: ~20 requests/day for text generation (Flash). The Live API WebSocket uses separate quota.
+- Paid tier is cheap (~$0.55/day for 35 min of conversation).
 
 ### Kuroshiro (Japanese text processing)
-- Must run in a **Web Worker** — dictionary parsing blocks the main thread and freezes the WebSocket
-- The constructor is `self.Kuroshiro.default` (not `self.Kuroshiro`) — it's a UMD module
-- `KuromojiAnalyzer` is a direct constructor (no `.default`)
-- Dictionary path must be **relative** (`/dict/`), not absolute URL — kuromoji strips a slash from `http://`
-- Dictionary files must be served locally, not from CDN — downloading 12MB during a WebSocket session competes for bandwidth
-- The `unk_pos.dat.gz` file is needed but not always listed in examples — make sure to download it
-- Per-word `kuroshiro.convert()` is slow — use a katakana→romaji lookup table for individual words instead
+- Must run in a **Web Worker** — dictionary parsing blocks the main thread and freezes the WebSocket.
+- The constructor is `self.Kuroshiro.default` (not `self.Kuroshiro`) — it's a UMD module.
+- `KuromojiAnalyzer` is a direct constructor (no `.default`).
+- Dictionary path must be **relative** (`/dict/`), not an absolute URL — kuromoji strips a slash from
+  `http://`.
+- Dictionary files must be served locally, not from CDN — downloading ~12 MB during a WebSocket session
+  competes for bandwidth.
+- The `unk_pos.dat.gz` file is needed but not always listed in examples — make sure to download it.
+- Per-word `kuroshiro.convert()` is slow — use a katakana→romaji lookup table for individual words.
 
 ### Audio in the Browser
-- Use `AudioWorklet` with inline Blob URL for mic capture
-- Schedule playback chunks on a continuous `AudioContext` timeline (not individual `source.start()` per chunk) to avoid gaps
-- Echo cancellation: `{ echoCancellation: true, noiseSuppression: true }` on `getUserMedia`
-- Clean up previous sessions before starting new ones (close old WebSocket, stop old mic, close old AudioContext)
+- Use `AudioWorklet` with an inline Blob URL for mic capture.
+- Schedule playback chunks on a continuous `AudioContext` timeline (not individual `source.start()` per
+  chunk) to avoid gaps.
+- Echo cancellation: `{ echoCancellation: true, noiseSuppression: true }` on `getUserMedia`.
+- Clean up previous sessions before starting new ones (close old WebSocket, stop old mic, close old
+  AudioContext).
 
-### What Makes This System Work
-The core insight: **Gemini handles voice (fast, natural), everything else is post-processing.** Don't add API calls or heavy processing during the conversation — it will slow down the voice. All annotation, analysis, and card generation happens AFTER the session or during idle time.
+### What makes this system work
+The core insight: **Gemini handles voice (fast, natural); everything else is post-processing or
+idle-time work.** Don't add blocking API calls or heavy processing during the conversation — it slows
+the voice. Annotation is idle-gated; review, enrichment, and profile analysis all happen after the
+session. The voice session is sacred — never block it.
 
-The pipeline: Talk → Review (auto-generated) → Cards (Claude processes) → Anki (spaced repetition). Each step is independent. The voice session is sacred — never block it.
-
-### Efficiency Tips for Claude
-- **Research before building.** Search GitHub for existing implementations before writing from scratch.
-- **Test visually.** If you can take screenshots, do it before and after every change.
-- **When something breaks, build a minimal test page** to isolate the issue. Don't guess.
-- **The user's instinct is usually right.** If they say "something feels off," investigate — don't dismiss.
-- **Finish one feature completely before starting the next.** Context switching between half-done features wastes time.
+### Efficiency tips for Claude
+- **Research before building.** Search for existing implementations before writing from scratch.
+- **Test visually.** Screenshot before and after every change if you can.
+- **When something breaks, build a minimal test page** to isolate it. Don't guess.
+- **The user's instinct is usually right.** If they say "something feels off," investigate.
+- **Finish one feature completely before starting the next.** Half-done features waste context.
