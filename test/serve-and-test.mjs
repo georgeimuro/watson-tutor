@@ -49,6 +49,10 @@ async function test(name, fn) {
     console.log(`  ✗ ${name}\n      ${err.message || err}`);
   }
 }
+function skip(name, reason) {
+  results.push({ group: currentGroup, name, ok: true, skipped: true });
+  console.log(`  ⊘ ${name} — skipped (${reason})`);
+}
 function assert(cond, msg) { if (!cond) throw new Error(msg || 'assertion failed'); }
 function eq(actual, expected, msg) {
   if (actual !== expected) throw new Error(`${msg || 'eq'}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
@@ -1197,6 +1201,63 @@ async function main() {
       });
     }
 
+    // ════════════════════════════════════════════════════════════════════════
+    // LIVE SPEAK-loop smoke test — connects a REAL Gemini Live session headless to
+    // prove the in-session UI renders (status Connected + mic/end/timer controls),
+    // not just the pre-connect screens. OPT-IN ONLY: runs with WATSON_LIVE=1 AND a
+    // local key at ~/watson-tutor/.gemini-key. Skipped by default — the key is
+    // rate-capped and this can't run in CI. The key is read at runtime, never logged
+    // or committed; launches its own browser with fake mic so getUserMedia succeeds.
+    group('Live SPEAK loop (opt-in: WATSON_LIVE=1 + local Gemini key)');
+    {
+      let liveKey = null;
+      try { if (process.env.WATSON_LIVE === '1') liveKey = readFileSync(`${process.env.HOME}/watson-tutor/.gemini-key`, 'utf8').trim(); } catch { /* no key */ }
+      if (!liveKey) {
+        skip('live session connects + renders in-session UI', 'set WATSON_LIVE=1 with ~/watson-tutor/.gemini-key');
+      } else {
+        await test('live session connects + renders in-session UI (Connected + controls, 0 errors)', async () => {
+          const lb = await chromium.launch({ headless: true, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
+          try {
+            const lctx = await lb.newContext({ viewport: MOBILE, permissions: ['microphone'] });
+            await lctx.addInitScript((k) => {
+              localStorage.setItem('watson_native_lang', 'en');
+              localStorage.setItem('watson_selected_langs', JSON.stringify(['es']));
+              localStorage.setItem('watson_api_key', k);
+            }, liveKey);
+            const lp = await lctx.newPage();
+            const perr = [];
+            lp.on('pageerror', e => perr.push(String(e.message || e)));
+            await lp.goto(BASE(port), { waitUntil: 'load' });
+            await lp.waitForTimeout(600);
+            await lp.evaluate(() => window.selectLang({ dataset: { lang: 'spanish' } }));
+            await lp.waitForTimeout(300);
+            await lp.evaluate(() => window.startSession());
+            let snap = {};
+            for (let i = 0; i < 18; i++) {
+              await lp.waitForTimeout(1000);
+              snap = await lp.evaluate(() => {
+                const dot = document.getElementById('statusDot');
+                return {
+                  active: document.getElementById('sessionScreen').classList.contains('active'),
+                  status: dot ? (dot.getAttribute('title') || '') : '',
+                  controls: ['micBtn', 'endBtn', 'timer'].filter(id => document.getElementById(id)).length,
+                };
+              });
+              if (snap.active && snap.status === 'Connected') break;
+            }
+            try { await lp.evaluate(() => window.endSession && window.endSession()); } catch { /* tear down → free quota */ }
+            await lp.waitForTimeout(300);
+            assert(snap.active, 'session screen never activated after connect');
+            eq(snap.status, 'Connected', 'live session did not reach Connected status');
+            eq(snap.controls, 3, 'in-session controls (mic/end/timer) missing');
+            assert(perr.length === 0, `page errors during live session: ${JSON.stringify(perr)}`);
+          } finally {
+            await lb.close();
+          }
+        });
+      }
+    }
+
     await acc.context.close();
     await fresh.context.close();
     await home.context.close();
@@ -1206,10 +1267,11 @@ async function main() {
   }
 
   // ── summary ────────────────────────────────────────────────────────────────
-  const passed = results.filter(r => r.ok).length;
+  const skipped = results.filter(r => r.skipped).length;
+  const passed = results.filter(r => r.ok && !r.skipped).length;
   const failed = results.filter(r => !r.ok);
   console.log(`\n${'─'.repeat(60)}`);
-  console.log(`RESULT: ${passed}/${results.length} passed, ${failed.length} failed`);
+  console.log(`RESULT: ${passed}/${results.length - skipped} passed, ${failed.length} failed${skipped ? `, ${skipped} skipped` : ''}`);
   if (failed.length) {
     console.log('\nFAILURES:');
     for (const f of failed) console.log(`  ✗ [${f.group}] ${f.name}\n      ${f.err}`);
