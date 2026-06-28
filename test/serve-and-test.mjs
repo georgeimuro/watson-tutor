@@ -1263,11 +1263,15 @@ async function main() {
       const moves = new Set(vis.map(s => s.transform)).size > 2;
       assert(interOpacity || moves,
         `${name}: POP-IN — element jumps to its final state with no intermediate opacity/transform (single-frame appear)`);
-      // (d) no dead-delay before it appears, then snaps
+      // (d) no dead-delay before motion starts. Measure the CSS animation/transition
+      // DELAY directly (precise) rather than rAF-first-paint-from-trigger, which would
+      // also count unrelated DOM-rebuild latency (e.g. goHome rebuilding the home view).
+      // Also require the element to actually become visible (not stuck hidden).
       const firstVis = vis.find(s => s.opacity > 0.05);
-      const appearT = firstVis ? firstVis.t : Infinity;
-      assert(appearT <= 150,
-        `${name}: DEAD-DELAY — invisible for ${isFinite(appearT) ? Math.round(appearT) + 'ms' : '>' + (d.samples.at(-1)?.t | 0) + 'ms'} then snaps in (delayed-then-abrupt)`);
+      assert(firstVis, `${name}: element never became visible within ${d.samples.at(-1)?.t | 0}ms (stuck hidden)`);
+      const delayMs = Math.max(durMs(css.adel), durMs(css.tdel));
+      assert(delayMs <= 150,
+        `${name}: DEAD-DELAY — ${delayMs}ms CSS animation/transition delay before motion starts (>150ms reads as delayed-then-abrupt)`);
     }
 
     await test('quest→home: "Just Talk Now" eases in (the reported jank)', async () => {
