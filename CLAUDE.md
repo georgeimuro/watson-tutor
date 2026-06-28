@@ -98,7 +98,7 @@ audio review (per-language hints for JA/AR/RU/ES).
 - `SRS_KEY = 'watson_srs_cards'` (index.html:6158), stored in `localStorage`.
 - `generateSrsCardsFromSession` (:6211) — on End Session, turns the cheat-sheet words into cards
   (deduped by `word|lang`), each with `stability` / `difficulty` / `due` / `reps` / `lapses`.
-- `enrichSrsCards` (:6440) — background call to **`gemini-2.0-flash`** (JSON mode) that fills in
+- `enrichSrsCards` — background call to **`gemini-2.5-flash`** (JSON mode) that fills in
   etymology, a vivid mnemonic, and an example sentence, plus a `gap_analysis` it feeds back into the
   learning profile.
 - `scheduleSrsCard` (:6176) — an **FSRS-style** scheduler (stability × rating multiplier, difficulty
@@ -110,19 +110,18 @@ audio review (per-language hints for JA/AR/RU/ES).
 ### Cumulative learning profile + periodic analysis
 `watson_learning_profile` tracks weaknesses, strengths, gap history, error trend, and current
 level/unit. `runWeeklyAnalysis` (every 7 sessions) and `runMonthlyAnalysis` (every 30 sessions) — both
-**`gemini-2.0-flash`** — summarize trends into `weeklyInsight` / `monthlyInsight`, which
+**`gemini-2.5-flash`** — summarize trends into `weeklyInsight` / `monthlyInsight`, which
 `buildLessonPrompt` injects back into future sessions.
 
 ### Gamification (the Sherlock layer)
-- **Ranks** (`RANKS`, :5635) — a 6-tier ladder per language (e.g. Spanish: Forastero → … → *Elementary*
-  at 100 sessions / 500 words). **Note:** ranks are only defined for **Spanish, Japanese, Arabic,
-  Russian** — Korean/French/English/Chinese currently have **no rank ladder** (`getRankForLang`
-  returns null for them).
+- **Ranks** (`RANKS`) — a 6-tier ladder per language (e.g. Spanish: Forastero → … → *Elementary*
+  at 100 sessions / 500 words). As of r4 **all 8 languages** have ladders (Korean/French/English/Chinese
+  added); `getRankForLang` no longer returns null for any tutor.
 - **Evidence Board** (achievements, :5814/5845), **gaslight-lamp streaks**, **Watson's Observations**,
   and the **Case Board** sidebar.
 - **The "Elementary" ending** (`checkElementaryRank` → `showElementaryEnding`, :5930) — a one-time
   typewriter screen signed "— Watson" when you hit the top rank ("Elementary, my dear Watson"). Fires
-  only for the four ranked languages; flagged via `watson_elementary_shown_{lang}`.
+  for any language once you reach its top rank (all 8 since r4); flagged via `watson_elementary_shown_{lang}`.
 
 ### Firebase cloud sync (optional)
 Imports at the top of `index.html` (Firebase 11.4.0 app/auth/firestore). Google sign-in via
@@ -140,16 +139,16 @@ key, so sync is live out of the box for anyone who signs in.
 | Live voice conversation | `gemini-2.5-flash-native-audio-preview-12-2025` | index.html:4500 |
 | Session review (audio debrief) | `gemini-2.5-flash` | :4923 |
 | Live per-turn annotation | `gemini-2.5-flash` | :5530 |
-| SRS card enrichment | `gemini-2.0-flash` | :6464 |
-| Weekly / monthly profile analysis | `gemini-2.0-flash` | :6381 / :6422 |
+| SRS card enrichment | `gemini-2.5-flash` | `enrichSrsCards` |
+| Weekly / monthly profile analysis | `gemini-2.5-flash` | `runWeeklyAnalysis` / `runMonthlyAnalysis` |
 
-⚠️ The enrichment + profile-analysis paths use **`gemini-2.0-flash`** while everything else is on
-**2.5**. This looks like an unintended inconsistency (an older model left in three functions) rather
-than a deliberate choice — worth reconciling.
+As of r4 **every text-gen path is unified on `gemini-2.5-flash`** (enrichment + weekly/monthly analysis
+were bumped from the older `gemini-2.0-flash` to match review/annotation). Only the live voice path uses
+the native-audio preview model.
 
-> Two functions, `analyzePitchAccent` (:5020) and `fetchWordMeanings` (:5590), are defined but **never
-> called** — dead code superseded by the audio review and the kuroshiro/Gemini annotation paths. Don't
-> document them as live features; consider deleting them.
+> Note: the dead functions `analyzePitchAccent` and `fetchWordMeanings` (defined but never called) were
+> **removed in r4**. Pitch/pronunciation feedback lives in the audio review; word meanings come from the
+> kuroshiro/Gemini annotation paths.
 
 ---
 

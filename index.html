@@ -6833,7 +6833,7 @@ function speakWord(word, lang) {
 
   // Fallback: Web Speech API
   const utterance = new SpeechSynthesisUtterance(word);
-  const langMap = { japanese: 'ja-JP', spanish: 'es-MX', arabic: 'ar-SA', russian: 'ru-RU' };
+  const langMap = { japanese: 'ja-JP', spanish: 'es-MX', arabic: 'ar-SA', russian: 'ru-RU', korean: 'ko-KR', french: 'fr-FR', english: 'en-US', chinese: 'zh-CN' };
   utterance.lang = langMap[lang] || 'en-US';
   utterance.rate = 0.8;
   speechSynthesis.speak(utterance);
