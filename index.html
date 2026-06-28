@@ -1330,7 +1330,7 @@
   .msg.user { margin-left: auto; text-align: right; }
 
   .msg .sender {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 500;
     color: var(--text3);
     margin-bottom: 6px;
@@ -1495,8 +1495,8 @@
   }
 
   .end-btn {
-    width: 42px;
-    height: 42px;
+    width: 44px;
+    height: 44px;
     border-radius: 4px;
     border: 1px solid var(--border);
     background: var(--surface2);
@@ -1517,8 +1517,8 @@
 
   /* Cheat sheet toggle */
   .cheat-btn {
-    width: 42px;
-    height: 42px;
+    width: 44px;
+    height: 44px;
     border-radius: 4px;
     border: 1px solid var(--border);
     background: var(--surface2);
@@ -1540,12 +1540,13 @@
     bottom: 80px;
     left: 16px;
     display: flex;
-    align-items: center;
+    align-items: flex-end;  /* keep the visible toggle low; the ≥44px hit box grows upward */
     gap: 8px;
     cursor: pointer;
     z-index: 5;
     opacity: 0.7;
     transition: opacity 0.2s;
+    min-height: 44px;   /* mobile tap target ≥44px */
   }
 
   .mode-switch:hover { opacity: 1; }
@@ -1752,6 +1753,10 @@
     background: none;
     font-family: var(--body);
     padding: 8px;
+    min-height: 44px;   /* mobile tap target */
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .ready-topic-toggle:hover { color: var(--amber); }
   .ready-topic-area {
@@ -1772,6 +1777,9 @@
     cursor: pointer;
     font-family: var(--body);
     padding: 8px;
+    min-height: 44px;   /* mobile tap target */
+    display: inline-flex;
+    align-items: center;
   }
   .ready-back:hover { color: var(--amber); }
   .explore-link {
@@ -1781,7 +1789,11 @@
     border: none;
     background: none;
     font-family: var(--body);
-    padding: 8px;
+    padding: 8px 12px;
+    min-height: 44px;   /* mobile tap target (charlie gate: was 157×33) */
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .explore-link:hover { color: var(--amber); }
 
@@ -3204,9 +3216,12 @@
       font-size: 13px;
     }
 
-    /* Controls bar: smaller mic, tighter spacing */
+    /* Controls bar: smaller mic, tighter spacing. The bottom inset MUST keep
+       env(safe-area-inset-bottom) — without it this shorthand padding overrode the
+       @supports safe-area rule and the mic/end buttons sat under the iPhone home
+       indicator (invisible to a no-notch headless gate). */
     .controls {
-      padding: 14px 12px;
+      padding: 14px 12px calc(14px + env(safe-area-inset-bottom, 0px));
       gap: 16px;
     }
     .mic-btn {
@@ -3243,7 +3258,7 @@
       transform: translateX(16px);
     }
     .mode-switch-label {
-      font-size: 10px;
+      font-size: 12px;   /* was 10px — keep mobile labels ≥12px readable */
     }
 
     /* Cheat sheet: full width overlay instead of side panel */
@@ -3505,6 +3520,20 @@
     }
     .logo {
       font-size: 20px;
+    }
+  }
+
+  /* alpha mobile: landscape — keep the live session clear of a side notch
+     (env(safe-area-inset-left/right) is non-zero only in landscape on notched
+     iPhones; 0 elsewhere, so this is a no-op on portrait/desktop). */
+  @media (max-width: 900px) and (orientation: landscape) {
+    .transcript {
+      padding-left: calc(12px + env(safe-area-inset-left, 0px));
+      padding-right: calc(12px + env(safe-area-inset-right, 0px));
+    }
+    .controls {
+      padding-left: calc(12px + env(safe-area-inset-left, 0px));
+      padding-right: calc(12px + env(safe-area-inset-right, 0px));
     }
   }
 </style>
