@@ -1842,6 +1842,11 @@
     .tab-bar.visible { display: flex; }
     body { padding-bottom: 60px; }
     .pwa-standalone body { padding-bottom: calc(60px + env(safe-area-inset-bottom, 34px)); }
+    /* Don't reserve tab-bar space when the bar is hidden (session / debrief / onboarding) —
+       otherwise the bottom action bar floats above a dead ~60px strip. Progressive
+       enhancement: where :has() is unsupported, the default padding above just stays. */
+    body:has(#tabBar:not(.visible)) { padding-bottom: 0; }
+    .pwa-standalone body:has(#tabBar:not(.visible)) { padding-bottom: 0; }
     /* Hide header nav buttons when tab bar is present */
     .header .nav-btn { display: none; }
     .header .settings-btn { display: none; }
@@ -1876,7 +1881,9 @@
     cursor: pointer;
     padding: 5px 8px;
     border-radius: 4px;
+    box-sizing: border-box;
     min-height: 44px;
+    min-width: 44px;          /* was ~35px wide — sub-44 tap target (Apple HIG) */
   }
   .case-board-mobile-toggle:active { color: var(--amber); border-color: var(--amber); }
 
@@ -2082,6 +2089,9 @@
 
   .review-actions {
     padding: 18px 28px;
+    /* On the debrief the bar IS the bottom of the screen (tab bar hidden), so clear the
+       home indicator / notch on standalone installs. env() is 0 in normal browser chrome. */
+    padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
     border-top: 1px solid var(--border);
     background: var(--surface);
     display: flex;
@@ -2101,6 +2111,7 @@
     z-index: 100;
     padding: 24px;
     overflow-y: auto;            /* M1: short viewport — overlay can scroll to reach the modal */
+    overscroll-behavior: contain;/* scroll-trap: don't chain scroll to the page behind it */
     -webkit-overflow-scrolling: touch;
   }
 
@@ -2116,6 +2127,7 @@
     max-height: calc(100vh - 48px); /* M1: never taller than the padded overlay... */
     max-height: calc(100dvh - 48px);/* ...dvh handles the mobile URL bar where supported */
     overflow-y: auto;            /* M1: Save/Cancel reachable via internal scroll */
+    overscroll-behavior: contain;/* scroll-trap: bottom of the modal doesn't scroll the page */
     -webkit-overflow-scrolling: touch;
     box-shadow: 0 32px 80px rgba(0, 0, 0, 0.5);
   }
@@ -2963,7 +2975,9 @@
   /* Sidebar slides in from left on tap, not fixed on screen */
   @media (max-width: 900px) {
     .case-board-mobile-toggle {
-      display: inline-block;
+      display: inline-flex;   /* center the glyph within the 44px tap target */
+      align-items: center;
+      justify-content: center;
     }
     .case-board {
       width: 85vw;
@@ -3285,6 +3299,9 @@
     }
     .review-actions {
       padding: 14px 16px;
+      /* keep the notch/home-indicator clearance (base rule's padding-bottom is reset by the
+         shorthand above) — the debrief action bar is the true bottom on phones. */
+      padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
       gap: 8px;
       flex-wrap: wrap;
     }
