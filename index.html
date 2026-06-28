@@ -296,7 +296,7 @@
     transform: translateY(-50%);
     width: 380px;
     height: auto;
-    opacity: 0.62;
+    opacity: 0.42;            /* dark-theme contrast: was 0.62 — body copy over the painting was low-contrast */
     pointer-events: none;
     z-index: -1;
     mask-image: radial-gradient(ellipse 90% 95% at 80% 50%, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.4) 55%, transparent 85%);
@@ -375,6 +375,17 @@
     margin-bottom: 8px;
   }
 
+  /* Honesty note under a section header (e.g. Focus Areas are generic, not diagnosed) */
+  .cb-section-note {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--text3);
+    font-style: italic;
+    margin: -2px 0 10px;
+    line-height: 1.5;
+    opacity: 0.85;
+  }
+
   .cb-case {
     padding: 8px 10px;
     background: var(--surface2);
@@ -385,6 +396,9 @@
     font-size: 12px;
     position: relative;
   }
+
+  /* Generic practice area (not a diagnosed error) — neutral brass, not alarm-red */
+  .cb-case.focus { border-left-color: var(--brass); }
 
   .cb-case.solved {
     border-left-color: var(--green);
@@ -3651,8 +3665,8 @@
       <span class="sp-label"></span>
     </div>
     <div class="timer" id="timer">0:00</div>
-    <button class="cheat-btn" id="cheatBtn" onclick="toggleCheatSheet()" title="Cheat sheet" aria-label="Cheat sheet">&#128209;</button>
-    <button class="cheat-btn" id="autoBreakBtn" onclick="toggleAutoBreakdown()" title="Auto-show word breakdown" aria-label="Auto-show word breakdown">&#25991;</button>
+    <button class="cheat-btn" id="cheatBtn" onclick="toggleCheatSheet()" title="Cheat sheet — words you've learned this session" aria-label="Show cheat sheet of words learned this session">&#128209;</button>
+    <button class="cheat-btn" id="autoBreakBtn" onclick="toggleAutoBreakdown()" title="Word-by-word breakdown — auto-translate each word the tutor says" aria-label="Toggle automatic word-by-word breakdown">&#25991;</button>
     <button class="mic-btn listening" id="micBtn" onclick="toggleMic()" title="Toggle microphone (M)" aria-label="Toggle microphone">&#127908;</button>
     <button class="end-btn" id="endBtn" onclick="endSession()" title="End session" aria-label="End session">&#9632;</button>
   </div>
@@ -6452,17 +6466,16 @@ function updateCaseBoard() {
 
   let html = '';
 
-  // Active Cases — weak points from reviews (simulated from cheat sheet gaps + common errors)
-  // In a full implementation, these would come from watson-voice-context.json
-  // For now, generate from session data
-  const activeCases = [];
-  const solvedCases = [];
-
-  // TODO: Pull from watson-voice-context.json when connected to terminal pipeline
-  // Build cases from language-specific common weak points + actual session data
+  // Focus Areas — common challenges for each language the user is studying.
+  // HONEST framing: these are GENERAL difficulty areas every learner of that language
+  // faces, NOT weaknesses diagnosed from this user's own speech, and NOT "solved" by a
+  // session count. (Real per-user diagnosis would come from the SRS error-card lapse
+  // signal — roadmap id13 — which is out of this UI lane.) The previous code labeled a
+  // hardcoded grammar list as "Seen across N sessions / First identified / Closed after
+  // N sessions", fabricating a personal diagnosis. Removed.
   const langFlags = {};
   for (const [k, v] of Object.entries(LANGS)) langFlags[k] = v.flag;
-  const commonWeakPoints = {
+  const focusByLang = {
     spanish: ['ser vs estar', 'preterite endings', 'por vs para', 'subjunctive mood'],
     japanese: ['particle usage', 'verb conjugation', 'kanji reading', 'pitch accent'],
     arabic: ['root patterns', 'verb forms', 'case endings'],
@@ -6475,46 +6488,23 @@ function updateCaseBoard() {
 
   const sessionsByLang = records.reduce((acc, r) => { (acc[r.language] = acc[r.language] || []).push(r); return acc; }, {});
 
-  for (const [lang, langRecords] of Object.entries(sessionsByLang)) {
-    const sessions = langRecords.length;
-    if (sessions === 0) continue;
-
-    const weakPoints = commonWeakPoints[lang] || [];
-    const cheatWords = JSON.parse(localStorage.getItem('watson_cheat_' + lang) || '[]');
-    const firstSessionDate = new Date(langRecords[0]?.date || Date.now()).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    const lastSessionDate = new Date(langRecords[langRecords.length - 1]?.date || Date.now()).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-
-    // First weak point gets "solved" after 8 sessions, second after 16, etc.
-    weakPoints.forEach((wp, i) => {
-      const threshold = (i + 1) * 8;
-      if (sessions >= threshold) {
-        solvedCases.push({ name: wp, lang, flag: langFlags[lang], detail: `Closed after ${threshold} sessions (${cheatWords.length} words learned)` });
-      } else {
-        activeCases.push({ name: wp, lang, flag: langFlags[lang], detail: `Seen across ${sessions} session${sessions !== 1 ? 's' : ''}. First identified ${firstSessionDate}. Last session ${lastSessionDate}.`, progress: Math.round((sessions / threshold) * 100) });
-      }
-    });
-  }
-
-  // Active cases
-  if (activeCases.length > 0) {
-    html += '<div class="cb-section-title">&#128270; Active Cases</div>';
-    for (const c of activeCases.slice(0, 4)) {
-      html += `<div class="cb-case">
-        <span class="case-lang">${c.flag}</span>
-        <div class="case-name">${c.name}</div>
-        <div class="case-detail">${c.detail}</div>
-      </div>`;
+  const focusAreas = [];
+  for (const lang of Object.keys(sessionsByLang)) {
+    const label = lang.charAt(0).toUpperCase() + lang.slice(1);
+    for (const area of (focusByLang[lang] || [])) {
+      focusAreas.push({ name: area, flag: langFlags[lang], label });
     }
   }
 
-  // Solved cases
-  if (solvedCases.length > 0) {
-    html += '<div class="cb-section-title">&#10003; Solved</div>';
-    for (const c of solvedCases.slice(0, 3)) {
-      html += `<div class="cb-case solved">
+  // Focus areas (general, honestly labeled)
+  if (focusAreas.length > 0) {
+    html += '<div class="cb-section-title">&#128270; Focus Areas</div>';
+    html += '<div class="cb-section-note">Common challenges for learners &mdash; general practice areas, not yet diagnosed from your own sessions.</div>';
+    for (const c of focusAreas.slice(0, 4)) {
+      html += `<div class="cb-case focus">
         <span class="case-lang">${c.flag}</span>
         <div class="case-name">${c.name}</div>
-        <div class="case-detail">${c.detail}</div>
+        <div class="case-detail">Common focus area for ${c.label}</div>
       </div>`;
     }
   }
@@ -7719,7 +7709,14 @@ function updateSrsHomeButton() {
 
   const dueCount = getDueCards().length;
   btn.style.display = '';
-  countEl.textContent = dueCount;
+  // Hide the count badge when nothing is due (was an always-on "0" — meaningless noise).
+  if (dueCount > 0) {
+    countEl.textContent = dueCount;
+    countEl.style.display = '';
+  } else {
+    countEl.textContent = '';
+    countEl.style.display = 'none';
+  }
 }
 
 // ── Init ──
