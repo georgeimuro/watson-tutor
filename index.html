@@ -4185,7 +4185,14 @@ function buildLessonPrompt(lang, settings) {
   prompt += `- Be PROACTIVE: teach vocabulary and share etymology naturally.\n`;
   prompt += `- Track mistakes — if the same error happens twice, flag the pattern.\n`;
   prompt += `- Be natural, warm, responsive. This is a real-time voice conversation.\n`;
-  prompt += `- Naturally reuse vocabulary from previous conversations.\n\n`;
+  prompt += `- Naturally reuse vocabulary from previous conversations.\n`;
+  // L3: honor the native-language picker — give hints/translations in the
+  // student's own language instead of the hardcoded English in each langRules.
+  const nativeName = getNativeLangName();
+  if (nativeName && nativeName !== 'English') {
+    prompt += `- The student's native language is ${nativeName}. Give any translations, grammar explanations, and hints in ${nativeName} (not English).\n`;
+  }
+  prompt += `\n`;
 
   // Current curriculum context
   if (unit) {
@@ -4394,6 +4401,12 @@ const NATIVE_LANGS = [
 ];
 
 function getNativeLang() { return localStorage.getItem('watson_native_lang') || ''; }
+
+// Map the native-language picker codes (NATIVE_LANGS) to English names usable in
+// a prompt instruction. Returns '' for unset/unknown; English is the built-in
+// default so callers skip the override when this is '' or 'English'.
+const NATIVE_LANG_NAMES = { en: 'English', es: 'Spanish', zh: 'Chinese', ko: 'Korean', ar: 'Arabic', fr: 'French', ja: 'Japanese', ru: 'Russian' };
+function getNativeLangName() { return NATIVE_LANG_NAMES[getNativeLang()] || ''; }
 function getSelectedLangs() {
   try { return JSON.parse(localStorage.getItem('watson_selected_langs') || '[]'); }
   catch (e) { return []; }
@@ -5078,6 +5091,13 @@ Conversation:
 ${convoText}`;
   }
 
+  // L3: deliver the debrief in the student's native language (keep target-language
+  // example words/phrases and the ASSESSED_LEVEL token intact).
+  const nativeName = getNativeLangName();
+  if (nativeName && nativeName !== 'English') {
+    reviewPrompt += `\n\nWrite the entire review — all explanations and the "why" behind each correction — in ${nativeName}. Keep ${selectedLang} example words and phrases in ${selectedLang}, and keep any ASSESSED_LEVEL line exactly as instructed.`;
+  }
+
   parts.push({ text: reviewPrompt });
 
   // R4: bound the review request — a hung fetch must never leave an infinite
@@ -5100,11 +5120,18 @@ ${convoText}`;
     if (levelMatch) {
       const assessed = levelMatch[1].toLowerCase();
       const previous = getLangLevel(selectedLang);
-      setLangLevel(selectedLang, assessed);
-      if (assessed !== previous) {
-        console.log(`Level updated for ${selectedLang}: ${previous} → ${assessed}`);
+      setLangLevel(selectedLang, assessed);          // legacy key (settings dropdown)
+      // L2: also map the 4-tier assessment onto the 8-tier curriculum and write
+      // currentLevel, which is what buildLessonPrompt actually reads.
+      const applied = applyAssessedLevel(selectedLang, assessed);
+      if (assessed !== previous || applied.applied) {
+        console.log(`Level for ${selectedLang}: assessed=${assessed}` + (applied.applied ? ` → currentLevel=${applied.level}` : ''));
       }
     }
+
+    // L1: advance the curriculum once per completed session (idempotent on retry).
+    // Runs every session, not just assessment sessions, so the ladder actually moves.
+    advanceProgress(selectedLang);
 
     autoDownloadReview(settings, lang);
     const audioTag = hasAudio && parts.length > 1
@@ -5732,8 +5759,15 @@ Example output:
 3. "breakdown": a WORD-BY-WORD literal translation. Example: "我(I) 是(am) 学生(student)"`,
   };
 
-  const prompt = `${langPrompts[lang] || langPrompts.spanish}
+  // L3: glosses default to English inside each langPrompt; if the student picked a
+  // different native language, ask for the "meaning"/breakdown in that language.
+  const nativeName = getNativeLangName();
+  const nativeClause = (nativeName && nativeName !== 'English')
+    ? `\nThe student's native language is ${nativeName}: give every "meaning" and the "breakdown" glosses in ${nativeName}, not English. Keep "word"/"reading"/"romaji"/"pronunciation" as-is.\n`
+    : '';
 
+  const prompt = `${langPrompts[lang] || langPrompts.spanish}
+${nativeClause}
 Output ONLY valid JSON, nothing else. If the tutor said very little, still return the structure with empty vocab array.
 
 Tutor said: "${tutorText}"`;
@@ -6600,6 +6634,83 @@ function advanceAnalysisCadence(lang) {
   }
 }
 
+// ── CEFR level: assessment → curriculum, and per-session progression ──
+// L2: the first-session assessment returns a 4-tier label (beginner/intermediate/
+// heritage/advanced); the lesson engine speaks the 8-tier LEVEL_ORDER vocabulary.
+// Map one onto the other so the assessed level actually drives the tutor.
+const ASSESSED_TO_LEVEL = {
+  beginner: 'newcomer',     // A1 lower — start of the ladder
+  intermediate: 'resident', // A2 upper — middle of the A-band
+  heritage: 'storyteller',  // B1 lower — strong spoken, fills formal gaps
+  advanced: 'debater',      // B1 upper — confident; insider/confidant earned by progression
+};
+
+// Write the assessed level into the profile so getUserLevel() (= currentLevel)
+// reads it. Promote-only: never drag a student below where progression already
+// took them (the assessment runs in the first 3 sessions and can lag behind).
+function applyAssessedLevel(lang, assessed) {
+  const level = ASSESSED_TO_LEVEL[String(assessed || '').toLowerCase()];
+  if (!level) return { applied: false };
+  const { profile, langProfile } = getLangProfile(lang);
+  const curIdx = LEVEL_ORDER.indexOf(langProfile.currentLevel || 'newcomer');
+  const newIdx = LEVEL_ORDER.indexOf(level);
+  if (newIdx > curIdx) {
+    langProfile.currentLevel = level;
+    langProfile.currentUnit = 0;
+    langProfile.unitSessions = 0;       // fresh start at the new level
+    saveLearningProfile(profile);
+    return { applied: true, level, unit: 0 };
+  }
+  return { applied: false, level: langProfile.currentLevel };
+}
+
+// L1: the only writer of currentLevel/currentUnit during normal use. Called once
+// per completed session (from generateReview). Advances one curriculum unit after
+// SESSIONS_PER_UNIT sessions on it — sooner if the student has banked enough
+// mastered words — and rolls into the next LEVEL_ORDER level after the last unit.
+const SESSIONS_PER_UNIT = 2;
+function advanceProgress(lang) {
+  const { profile, langProfile } = getLangProfile(lang);
+  if (!langProfile.currentLevel) langProfile.currentLevel = 'newcomer';
+  if (typeof langProfile.currentUnit !== 'number') langProfile.currentUnit = 0;
+
+  // Idempotency: a review-error retry re-runs generateReview (and thus this).
+  // Key on the recorded session count so each finished session advances at most once.
+  const records = JSON.parse(localStorage.getItem('watson_sessions') || '[]');
+  const sessionCount = records.filter(r => r.language === lang).length;
+  if (langProfile._lastAdvanceAt === sessionCount) {
+    return { advanced: false, level: langProfile.currentLevel, unit: langProfile.currentUnit, reason: 'already-counted' };
+  }
+  langProfile._lastAdvanceAt = sessionCount;
+  langProfile.unitSessions = (langProfile.unitSessions || 0) + 1;
+
+  // Mastery accelerator: a student sitting on plenty of mastered words for where
+  // they are only needs one session per unit instead of SESSIONS_PER_UNIT.
+  const srsCards = JSON.parse(localStorage.getItem('watson_srs_cards') || '[]');
+  const mastered = srsCards.filter(c => c.lang === lang && c.stability > 10 && c.lapses === 0).length;
+  const completedUnits = LEVEL_ORDER.indexOf(langProfile.currentLevel) * 4 + langProfile.currentUnit;
+  const sessionsNeeded = mastered >= (completedUnits + 1) * 5 ? 1 : SESSIONS_PER_UNIT;
+
+  if (langProfile.unitSessions < sessionsNeeded) {
+    saveLearningProfile(profile);
+    return { advanced: false, level: langProfile.currentLevel, unit: langProfile.currentUnit };
+  }
+
+  // Advance: next unit, or roll into the next level's first unit.
+  langProfile.unitSessions = 0;
+  const levelIdx = LEVEL_ORDER.indexOf(langProfile.currentLevel);
+  const unitsInLevel = (CURRICULUM[langProfile.currentLevel] || { units: [] }).units.length || 4;
+  if (langProfile.currentUnit < unitsInLevel - 1) {
+    langProfile.currentUnit++;
+  } else if (levelIdx < LEVEL_ORDER.length - 1) {
+    langProfile.currentLevel = LEVEL_ORDER[levelIdx + 1];
+    langProfile.currentUnit = 0;
+  }
+  // else: already at confidant's last unit (top of the ladder) — stay put.
+  saveLearningProfile(profile);
+  return { advanced: true, level: langProfile.currentLevel, unit: langProfile.currentUnit };
+}
+
 function updateLearningProfileFromGap(lang, gapAnalysis, newCards) {
   const { profile, langProfile } = getLangProfile(lang);
   const today = new Date().toISOString().slice(0, 10);
@@ -6818,9 +6929,17 @@ async function enrichSrsCards(newCards, reviewText, lang) {
   const settings = getSettings();
   if (!settings.apiKey) return false;
 
+  // L3: write the learner-facing enrichment text in the student's native language
+  // (the context sentence stays in the target language).
+  const nativeName = getNativeLangName();
+  const cognateLang = (nativeName && nativeName !== 'English') ? nativeName : 'English';
+  const nativeEnrichClause = (nativeName && nativeName !== 'English')
+    ? `\nWrite "etymology" and "mnemonic" in ${nativeName} (the student's native language). Keep "context" in ${lang}.\n`
+    : '';
+
   const wordList = newCards.map(c => `${c.word} (${c.meaning})`).join('\n');
   const enrichPrompt = `You are a language learning expert. For these ${lang} vocabulary words, provide enrichment data.
-
+${nativeEnrichClause}
 Words:
 ${wordList}
 
@@ -6828,7 +6947,7 @@ ${reviewText ? 'Session review context:\n' + reviewText.slice(0, 2000) : ''}
 
 Return a JSON object with:
 1. "cards": an array (same order as input) where each item has:
-   - "etymology": origin/root breakdown (1-2 sentences), connect to English/Latin/Greek cognates where possible
+   - "etymology": origin/root breakdown (1-2 sentences), connect to ${cognateLang}/Latin/Greek cognates where possible
    - "mnemonic": a vivid, memorable association (dark humor or violent imagery welcome — the more memorable the better)
    - "context": an example sentence in ${lang} using the word naturally
 2. "gap_analysis": based on the session review, what patterns is the student struggling with and WHY (2-3 sentences)
