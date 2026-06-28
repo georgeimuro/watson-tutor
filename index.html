@@ -3722,7 +3722,8 @@ function setConnStatus(state) {
 }
 
 // Lightweight toast. type: 'info' | 'error' | 'success'. duration 0 = sticky (click to dismiss).
-function showToast(message, type = 'info', duration = 4500) {
+// Optional action = { label, onClick } renders an inline button (e.g. R2 Reconnect).
+function showToast(message, type = 'info', duration = 4500, action = null) {
   let host = document.getElementById('toastHost');
   if (!host) {
     host = document.createElement('div');
@@ -3733,13 +3734,34 @@ function showToast(message, type = 'info', duration = 4500) {
   }
   const el = document.createElement('div');
   el.className = 'toast toast-' + type;
-  el.textContent = message;
-  el.onclick = () => { el.classList.remove('show'); setTimeout(() => el.remove(), 300); };
+  const dismiss = () => { el.classList.remove('show'); setTimeout(() => el.remove(), 300); };
+  if (action && action.label) {
+    // message text + an action button (clicking the body still dismisses)
+    el.style.display = 'flex';
+    el.style.alignItems = 'center';
+    el.style.gap = '12px';
+    const span = document.createElement('span');
+    span.textContent = message;
+    span.style.flex = '1 1 auto';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = action.label;
+    btn.style.cssText = 'flex:0 0 auto;cursor:pointer;font-family:var(--body);font-size:12.5px;font-weight:600;color:var(--bg);background:var(--brass);border:none;border-radius:4px;padding:6px 12px;';
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      dismiss();
+      try { action.onClick(); } catch (err) { console.error('Toast action failed:', err); }
+    });
+    el.appendChild(span);
+    el.appendChild(btn);
+    el.onclick = dismiss;
+  } else {
+    el.textContent = message;
+    el.onclick = dismiss;
+  }
   host.appendChild(el);
   requestAnimationFrame(() => el.classList.add('show'));
-  if (duration > 0) {
-    setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 300); }, duration);
-  }
+  if (duration > 0) setTimeout(dismiss, duration);
   return el;
 }
 
@@ -4410,6 +4432,9 @@ async function startSession() {
   const lang = LANGS[selectedLang];
   // Build adaptive system prompt from lesson engine
   const systemPrompt = buildLessonPrompt(selectedLang, settings);
+  // S1 note: the Live API WebSocket can ONLY take the key via the URL query — the
+  // browser WebSocket API has no way to set request headers. REST calls use the
+  // x-goog-api-key header instead; only this unavoidable case keeps key-in-URL.
   const url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=${settings.apiKey}`;
   ws = new WebSocket(url);
   setConnStatus('connecting');
@@ -4442,7 +4467,13 @@ async function startSession() {
 
   ws.addEventListener('message', async (event) => {
     const text = typeof event.data === 'string' ? event.data : await event.data.text();
-    const msg = JSON.parse(text);
+    let msg;
+    try {
+      msg = JSON.parse(text);   // R3: a partial/garbled frame must not wedge the loop
+    } catch (err) {
+      console.warn('Watson: dropped malformed WS frame —', err);
+      return;
+    }
     if (msg.setupComplete) return;
     const sc = msg.serverContent;
     if (!sc) return;
@@ -4497,16 +4528,25 @@ async function startSession() {
             }
           }
 
-          // Build the annotated text with English above each word (casa blanca style)
+          // Build the annotated text in ONE pass (P3). Old code re-ran .replace()
+          // per word over the growing innerHTML \u2014 O(words\u00D7html), and a no-`/g`
+          // regex only hit the FIRST occurrence while later short words could match
+          // *inside* a <ruby> already inserted. Instead: collect surface\u2192meaning,
+          // build a single alternation regex (longest surface first so \u65E5\u672C beats
+          // \u672C), and replace every match in one scan of the ORIGINAL string.
           let annotatedText = bbl.innerHTML;
+          const annMap = new Map();
           for (const w of jpWords) {
-            if (w.meaning && /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/.test(w.surface)) {
-              const escaped = w.surface.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-              annotatedText = annotatedText.replace(
-                new RegExp(escaped),
-                `<ruby>${w.surface}<rt>${w.meaning}</rt></ruby>`
-              );
+            if (w.meaning && /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/.test(w.surface) && !annMap.has(w.surface)) {
+              annMap.set(w.surface, w.meaning);
             }
+          }
+          if (annMap.size > 0) {
+            const escaped = [...annMap.keys()]
+              .sort((a, b) => b.length - a.length)
+              .map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+            const annRe = new RegExp(escaped.join('|'), 'g');
+            annotatedText = annotatedText.replace(annRe, m => `<ruby>${m}<rt>${annMap.get(m)}</rt></ruby>`);
           }
 
           // Romaji line + collapsible breakdown
@@ -4544,7 +4584,13 @@ async function startSession() {
     // A close while the session was live = an unexpected drop (network, quota, idle timeout).
     if (sessionActive && !disconnectNotified) {
       disconnectNotified = true;
-      showToast('Connection lost. You can still tap End Session to save your review.', 'error', 8000);
+      // R2: the Live API can't resume a dropped Bidi stream, so Reconnect does a
+      // clean restart with the SAME language/topic (startSession reads the
+      // persistent selectedLang + sessionTopic and tears down the old socket/mic).
+      showToast('Connection lost. Reconnect, or tap End Session to save your review.', 'error', 0, {
+        label: 'Reconnect',
+        onClick: () => startSession()
+      });
     }
     sessionActive = false;
     updateGaslightLamp();
@@ -4639,9 +4685,8 @@ function getSessionOpusBlob() {
 
 // ── Transcript ──
 let lastSender = null, lastBubble = null, turnCounter = 0;
-function escapeHtml(t) {
-  const d = document.createElement('div'); d.textContent = t; return d.innerHTML;
-}
+// (B5) escapeHtml is defined once, later in this script — the duplicate that used
+// to live here was dead (a same-scope redeclaration the later one always shadowed).
 
 function addTranscript(role, text, name) {
   transcripts.push({ role, text, name, time: new Date().toISOString() });
@@ -4818,14 +4863,19 @@ ${convoText}`;
 
   parts.push({ text: reviewPrompt });
 
+  // R4: bound the review request — a hung fetch must never leave an infinite
+  // spinner. AbortController fires at 60s; timeout/error → styled retry, not a hang.
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 60000);
   try {
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${settings.apiKey}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents: [{ parts }] }) }
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.apiKey },
+        body: JSON.stringify({ contents: [{ parts }] }), signal: controller.signal }
     );
+    clearTimeout(timeoutId);
     const data = await response.json();
-    if (data.error) { document.getElementById('reviewBody').innerHTML = `<p>Review error: ${data.error.message}</p>`; return; }
+    if (data.error) { showReviewError(`Couldn’t generate review — ${data.error.message}`); return; }
     reviewMarkdown = data.candidates?.[0]?.content?.parts?.[0]?.text || 'No review generated.';
 
     // Extract assessed level from review (first 3 sessions per language)
@@ -4843,7 +4893,7 @@ ${convoText}`;
     const audioTag = hasAudio && parts.length > 1
       ? '<div style="font-family:var(--mono);font-size:10px;color:var(--green);margin-bottom:12px;">&#127911; Review generated from session audio</div>'
       : '<div style="font-family:var(--mono);font-size:10px;color:var(--text3);margin-bottom:12px;">&#128196; Review generated from text transcript only</div>';
-    document.getElementById('reviewBody').innerHTML = audioTag + markdownToHtml(reviewMarkdown);
+    document.getElementById('reviewBody').innerHTML = audioTag + sanitizeHtml(markdownToHtml(reviewMarkdown));
 
     // Generate SRS cards from session vocabulary
     const newSrsCards = generateSrsCardsFromSession(selectedLang);
@@ -4858,8 +4908,35 @@ ${convoText}`;
 
     // Pitch accent analysis now included in audio-based review for all languages
   } catch (e) {
-    document.getElementById('reviewBody').innerHTML = `<p>Review error: ${e.message}</p>`;
+    clearTimeout(timeoutId);
+    showReviewError(e.name === 'AbortError'
+      ? 'Couldn’t generate review — the request timed out.'
+      : `Couldn’t generate review — ${e.message}`);
   }
+}
+
+// R4: styled review-pane error with a retry button (replaces the spinner / bare
+// "Review error" text). Retry re-runs the whole generateReview() pipeline.
+function showReviewError(message) {
+  const body = document.getElementById('reviewBody');
+  if (!body) return;
+  body.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'padding:24px 16px;text-align:center;font-family:var(--body);color:var(--text2);';
+  const msg = document.createElement('p');
+  msg.textContent = message;
+  msg.style.cssText = 'margin:0 0 16px;font-size:14px;line-height:1.5;';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = 'Try again';
+  btn.style.cssText = 'cursor:pointer;font-family:var(--body);font-size:13px;font-weight:600;color:var(--bg);background:var(--brass);border:none;border-radius:6px;padding:9px 22px;';
+  btn.addEventListener('click', () => {
+    body.innerHTML = '<div class="loading-spinner"></div> Generating debrief…';
+    generateReview();
+  });
+  wrap.appendChild(msg);
+  wrap.appendChild(btn);
+  body.appendChild(wrap);
 }
 
 // ── Pitch Accent Analysis ──
@@ -4920,8 +4997,8 @@ ${transcript}` }];
     }
 
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({ contents: [{ parts }] }) }
     );
 
@@ -4932,7 +5009,7 @@ ${transcript}` }];
     }
 
     const pitchResult = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    reviewBody.innerHTML += `<h2>Pitch Accent Report</h2>${markdownToHtml(pitchResult)}`;
+    reviewBody.innerHTML += `<h2>Pitch Accent Report</h2>${sanitizeHtml(markdownToHtml(pitchResult))}`;
   } catch (e) {
     reviewBody.innerHTML += `<p style="color:var(--text3);">Pitch analysis unavailable: ${e.message}</p>`;
   }
@@ -4958,6 +5035,43 @@ function markdownToHtml(md) {
   }
   if (inList) result.push('</ul>');
   return result.join('\n').replace(/\n{2,}/g, '<br><br>').replace(/\n/g, '<br>');
+}
+
+// ── HTML sanitizer (delta S2) ──
+// Model-returned HTML is the only realistic API-key-exfil vector once it reaches
+// innerHTML. Parse the string into an INERT <template> (scripts never run there),
+// then walk it: keep only allow-listed tags, unwrap everything else (text is kept,
+// the tag is dropped), drop <script>/<style> subtrees outright, and strip ALL
+// attributes from survivors — that removes on*= handlers, javascript: URLs, and
+// style/href payloads in one move. Our legitimate sinks (markdown review output,
+// furigana <ruby>) carry no attributes, so nothing visible is lost.
+const SANITIZE_REVIEW_TAGS = ['h1','h2','h3','h4','h5','h6','strong','em','b','i','u','code','pre','hr','ul','ol','li','br','p','blockquote','ruby','rt','rb','rp','span','sup','sub'];
+const SANITIZE_RUBY_TAGS = ['ruby','rt','rb','rp'];
+function sanitizeHtml(html, allowedTags) {
+  if (html == null) return '';
+  const allowed = new Set(allowedTags || SANITIZE_REVIEW_TAGS);
+  const tpl = document.createElement('template');
+  tpl.innerHTML = String(html);
+  const walk = (parent) => {
+    for (const child of Array.from(parent.childNodes)) {
+      if (child.nodeType === 8) { child.remove(); continue; }   // strip comments
+      if (child.nodeType !== 1) continue;                        // keep text nodes
+      const tag = child.tagName.toLowerCase();
+      walk(child);                                               // recurse before unwrapping
+      if (!allowed.has(tag)) {
+        if (tag === 'script' || tag === 'style' || tag === 'iframe' || tag === 'object' || tag === 'embed') {
+          child.remove();                                        // never surface executable/loaded content
+        } else {
+          while (child.firstChild) parent.insertBefore(child.firstChild, child);
+          child.remove();                                        // unwrap: keep sanitized children, drop tag
+        }
+        continue;
+      }
+      for (const attr of Array.from(child.attributes)) child.removeAttribute(attr.name);
+    }
+  };
+  walk(tpl.content);
+  return tpl.innerHTML;
 }
 
 // ── Download ──
@@ -5362,8 +5476,8 @@ Tutor said: "${tutorText}"`;
 
   try {
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }) }
     );
     const data = await response.json();
@@ -5391,8 +5505,9 @@ Tutor said: "${tutorText}"`;
     if (result.pronunciation) {
       annotation += `<div style="margin-top:8px;padding-top:6px;border-top:1px solid var(--border);">`;
       if (lang === 'japanese') {
-        // Allow HTML ruby tags to render — Gemini returns formatted furigana
-        annotation += `<div style="font-size:15px;color:var(--cream);line-height:2.2;">${result.pronunciation}</div>`;
+        // Gemini returns formatted furigana — allow ONLY <ruby>/<rt>/<rb>/<rp>
+        // through (delta S2); everything else (incl. <script>/on*=) is stripped.
+        annotation += `<div style="font-size:15px;color:var(--cream);line-height:2.2;">${sanitizeHtml(result.pronunciation, SANITIZE_RUBY_TAGS)}</div>`;
       } else {
         annotation += `<div style="font-size:13px;color:var(--amber);font-family:var(--mono);letter-spacing:0.5px;">${escapeHtml(result.pronunciation)}</div>`;
       }
@@ -5438,8 +5553,8 @@ Output ONLY a JSON array like ["meaning1","meaning2",...], nothing else.`;
 
   try {
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }) }
     );
     const data = await response.json();
@@ -6212,8 +6327,8 @@ Analyze trends: What's improving? What's stuck? What should they focus on next w
 
   try {
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
       }
     );
@@ -6253,8 +6368,8 @@ Reassess the student's level. Are they ready to advance? What fundamental patter
 
   try {
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
       }
     );
@@ -6295,8 +6410,8 @@ Return ONLY valid JSON, no markdown.`;
 
   try {
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${settings.apiKey}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.apiKey },
         body: JSON.stringify({
           contents: [{ parts: [{ text: enrichPrompt }] }],
           generationConfig: { responseMimeType: 'application/json' }
@@ -6612,6 +6727,34 @@ function updateSrsHomeButton() {
 
 // ── Init ──
 (function init() {
+  // R1: global error net — one place that surfaces every future silent failure.
+  // Throttled so an error storm can't stack a wall of toasts. Resource-load errors
+  // don't bubble to window in the listen phase, so this only fires on real JS faults.
+  let lastGlobalErrToast = 0;
+  const globalErrToast = (msg) => {
+    const now = Date.now();
+    if (now - lastGlobalErrToast < 5000) return;
+    lastGlobalErrToast = now;
+    showToast(msg, 'error', 6000);
+  };
+  window.addEventListener('unhandledrejection', (e) => {
+    console.error('Unhandled promise rejection:', e.reason);
+    globalErrToast('Something went wrong in the background. If the app misbehaves, reload the page.');
+  });
+  window.addEventListener('error', (e) => {
+    console.error('Uncaught error:', e.error || e.message);
+    globalErrToast('An unexpected error occurred. If the app misbehaves, reload the page.');
+  });
+  let offlineToast = null;
+  window.addEventListener('offline', () => {
+    if (offlineToast) return;
+    offlineToast = showToast('You’re offline — the tutor needs an internet connection.', 'error', 0);
+  });
+  window.addEventListener('online', () => {
+    if (offlineToast) { offlineToast.click(); offlineToast = null; }
+    showToast('Back online.', 'success', 2500);
+  });
+
   // iOS standalone detection — Apple doesn't support @media (display-mode: standalone)
   if (window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches) {
     document.documentElement.classList.add('pwa-standalone');
