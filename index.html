@@ -4657,6 +4657,21 @@ registerProcessor('audio-capture', AudioCapture);
 `;
 
 // ── WebSocket Session ──
+// B2: never strand the user on a blank page when a connect attempt fails before it opens.
+// Re-show the ready screen (its "Begin Session" retries; the logo goes home) and surface a
+// sticky, actionable toast. Idempotent + guarded by disconnectNotified, so it's safe to call
+// from BOTH the ws 'error' and 'close' handlers regardless of which fires first.
+function recoverFromFailedConnect() {
+  const session = document.getElementById('sessionScreen');
+  if (session) session.classList.remove('active');
+  const ready = document.getElementById('readyScreen');
+  if (ready) ready.classList.add('active');
+  showToast('Couldn’t connect — check your API key and internet connection, then try again.', 'error', 0, {
+    label: 'Try again',
+    onClick: () => startSession()
+  });
+}
+
 async function startSession() {
   const settings = getSettings();
   if (!settings.apiKey || !selectedLang) return;
@@ -4667,8 +4682,10 @@ async function startSession() {
     sessionTopic = topicInput.value.trim();
   }
 
-  // Hide ready screen
-  document.getElementById('readyScreen').classList.remove('active');
+  // B2: do NOT tear down the ready screen here. showSession() (called from the ws 'open'
+  // handler) hides it on success. Keeping it active until then means a connect that never
+  // opens (offline / bad key / quota / DNS) lands the user back on the ready screen — with
+  // a working "Begin Session" retry and the logo→home — instead of a stranded blank page.
 
   // Load saved mode preference for this language
   const savedMode = localStorage.getItem('watson_mode_' + selectedLang);
@@ -4835,17 +4852,17 @@ async function startSession() {
 
   ws.addEventListener('error', () => {
     setConnStatus('lost');
-    // If we never connected, the socket failed to open — usually a bad key or no network.
+    // If we never connected, the socket failed to open — usually a bad key, offline, or quota.
     if (!sessionActive && !disconnectNotified) {
       disconnectNotified = true;
-      showToast('Couldn’t connect. Check your API key and internet connection, then try again.', 'error', 7000);
+      recoverFromFailedConnect();   // B2: back to the ready screen + retry, never a blank page
     }
     updateGaslightLamp();
   });
   ws.addEventListener('close', () => {
     setConnStatus('lost');
-    // A close while the session was live = an unexpected drop (network, quota, idle timeout).
     if (sessionActive && !disconnectNotified) {
+      // A close while the session was live = an unexpected drop (network, quota, idle timeout).
       disconnectNotified = true;
       // R2: the Live API can't resume a dropped Bidi stream, so Reconnect does a
       // clean restart with the SAME language/topic (startSession reads the
@@ -4854,6 +4871,12 @@ async function startSession() {
         label: 'Reconnect',
         onClick: () => startSession()
       });
+    } else if (!sessionActive && !disconnectNotified) {
+      // B2: the socket closed before it ever opened (offline / refused / bad key). Some
+      // browsers fire only 'close' (no 'error'), so recover here too — don't leave every
+      // screen inactive. The disconnectNotified guard prevents a double toast with 'error'.
+      disconnectNotified = true;
+      recoverFromFailedConnect();
     }
     sessionActive = false;
     updateGaslightLamp();
