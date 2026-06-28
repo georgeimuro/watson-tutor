@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Watson Tutor</title>
 <link rel="manifest" href="manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1066,6 +1066,32 @@
     font-family: var(--mono);
   }
 
+  /* ── One-tap "Just Talk Now" — low-anxiety entry (panel id45) ── */
+  .just-talk-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    max-width: 420px;
+    animation: fadeUp 0.7s ease 0.15s both;
+  }
+  .just-talk-btn {
+    width: 100%;
+    max-width: 340px;
+    font-size: 16px;
+    padding: 16px 24px;
+  }
+  .just-talk-sub {
+    color: var(--text2);
+    font-size: 12px;
+    font-family: var(--mono);
+    line-height: 1.5;
+    margin: 0;
+    text-align: center;
+    max-width: 320px;
+  }
+
   @keyframes fadeUp {
     from { opacity: 0; transform: translateY(20px); }
     to { opacity: 1; transform: translateY(0); }
@@ -1797,7 +1823,9 @@
 
   /* Adjust body for tab bar space on mobile */
   @media (max-width: 900px) {
-    .tab-bar { display: flex; }
+    /* M2: only show when showTabBar() set .visible — so hideTabBar() actually hides it
+       during onboarding and a live session (was an unconditional `display:flex` no-op). */
+    .tab-bar.visible { display: flex; }
     body { padding-bottom: 60px; }
     .pwa-standalone body { padding-bottom: calc(60px + env(safe-area-inset-bottom, 34px)); }
     /* Hide header nav buttons when tab bar is present */
@@ -2058,6 +2086,8 @@
     justify-content: center;
     z-index: 100;
     padding: 24px;
+    overflow-y: auto;            /* M1: short viewport — overlay can scroll to reach the modal */
+    -webkit-overflow-scrolling: touch;
   }
 
   .modal-overlay.active { display: flex; }
@@ -2069,6 +2099,10 @@
     padding: 36px;
     max-width: 380px;
     width: 100%;
+    max-height: calc(100vh - 48px); /* M1: never taller than the padded overlay... */
+    max-height: calc(100dvh - 48px);/* ...dvh handles the mobile URL bar where supported */
+    overflow-y: auto;            /* M1: Save/Cancel reachable via internal scroll */
+    -webkit-overflow-scrolling: touch;
     box-shadow: 0 32px 80px rgba(0, 0, 0, 0.5);
   }
 
@@ -3523,6 +3557,11 @@
     <p>Tap a language to start.</p>
   </div>
 
+  <div class="just-talk-wrap" id="justTalkWrap">
+    <button class="btn btn-primary just-talk-btn" id="justTalkBtn" onclick="justTalkNow()">Just Talk Now</button>
+    <p class="just-talk-sub">No grading &mdash; just talk. I'll catch your mistakes after.</p>
+  </div>
+
   <div class="watson-observation" id="watsonObservation" style="display:none;"></div>
 
   <div class="lang-grid" id="langGrid">
@@ -4371,6 +4410,36 @@ function selectLang(el) {
   selectedLang = el.dataset.lang;
   if (selectedLang === 'japanese') initKuroshiro();
   showReadyScreen();
+}
+
+// ── One-tap "Just Talk Now" (panel id45) ──
+// Most-recently-practiced language (falls back to first selected), inferred from the
+// session log so no new persistence is needed.
+function getLastLang() {
+  const sel = getSelectedLangs();
+  const records = JSON.parse(localStorage.getItem('watson_sessions') || '[]');
+  for (let i = records.length - 1; i >= 0; i--) {
+    const l = records[i].language;
+    if (l && LANGS[l] && sel.includes(l)) return l;
+  }
+  return sel.find(l => LANGS[l]) || null;
+}
+
+// Jump straight into a freeform session, skipping the ready-screen/topic gate.
+function justTalkNow() {
+  const lang = getLastLang();
+  if (!lang) { showToast('Pick a language first.', 'error', 2500); return; }
+  selectedLang = lang;
+  if (lang === 'japanese') initKuroshiro();
+  // No key yet → the ready screen hosts the inline key field; route there instead of
+  // letting startSession() bail silently. (Key-onboarding itself is id6's lane.)
+  if (!getSettings().apiKey) { showReadyScreen(); return; }
+  setMode('freeform');
+  localStorage.setItem('watson_mode_' + lang, 'freeform');
+  sessionTopic = '';
+  const topicInput = document.getElementById('topicInput');
+  if (topicInput) topicInput.value = '';
+  startSession();
 }
 
 function setTopicChip(el) {
@@ -5395,14 +5464,37 @@ async function goHome() {
 // ── Session Tracking (localStorage) ──
 function saveSessionRecord(lang, duration, tutorName) {
   const records = JSON.parse(localStorage.getItem('watson_sessions') || '[]');
+  const speech = computeStudentSpeech();   // real spoken signal from this session's transcript
   records.push({
     date: new Date().toISOString(),
     language: lang,
     tutor: tutorName,
     duration_seconds: duration,
+    student_turns: speech.turns,
+    student_seconds: speech.seconds,
   });
   localStorage.setItem('watson_sessions', JSON.stringify(records));
   if (window.syncToFirebase) syncToFirebase();
+}
+
+// (panel id19) Real spoken signal used to gate the streak. Counts contiguous student
+// turns and the time their ASR transcription spanned; a 2s/turn floor covers the
+// trailing chunk the partial transcript never time-stamps. READ-ONLY over the global
+// `transcripts` the live handler fills (delta's lane) — this never mutates it.
+function computeStudentSpeech() {
+  let turns = 0, seconds = 0, inRun = false, runStart = 0, runEnd = 0;
+  for (const t of (transcripts || [])) {
+    if (t.role === 'user') {
+      const ts = Date.parse(t.time) || 0;
+      if (!inRun) { inRun = true; turns++; runStart = ts; runEnd = ts; }
+      else { runEnd = ts; }
+    } else if (inRun) {
+      seconds += Math.max((runEnd - runStart) / 1000, 2);
+      inRun = false;
+    }
+  }
+  if (inRun) seconds += Math.max((runEnd - runStart) / 1000, 2);
+  return { turns, seconds: Math.round(seconds) };
 }
 
 function getSessionStats() {
@@ -5411,13 +5503,27 @@ function getSessionStats() {
 
   const totalSessions = records.length;
   const totalMinutes = Math.round(records.reduce((sum, r) => sum + (r.duration_seconds || 0), 0) / 60);
+  // (panel id19) Minutes the student actually SPOKE — the headline number.
+  const totalSpokenMinutes = Math.round(records.reduce((sum, r) => sum + (r.student_seconds || 0), 0) / 60);
 
-  // Calculate streak
-  const today = new Date().toISOString().slice(0, 10);
-  const sessionDays = [...new Set(records.map(r => r.date.slice(0, 10)))].sort().reverse();
+  // (panel id19) Streak rewards SPEAKING, not attendance. A calendar day earns credit
+  // only if its sessions clear a real-talk floor: >= 180s spoken OR >= 8 student turns.
+  // Legacy records (pre-fix, no speech fields) qualify so we never void an old streak.
+  const STREAK_MIN_SECONDS = 180, STREAK_MIN_TURNS = 8;
+  const dayAgg = {};
+  for (const r of records) {
+    const d = r.date.slice(0, 10);
+    if (!dayAgg[d]) dayAgg[d] = { seconds: 0, turns: 0, legacy: false };
+    if (r.student_seconds === undefined && r.student_turns === undefined) dayAgg[d].legacy = true;
+    dayAgg[d].seconds += (r.student_seconds || 0);
+    dayAgg[d].turns += (r.student_turns || 0);
+  }
+  const qualifyingDays = Object.keys(dayAgg)
+    .filter(d => dayAgg[d].legacy || dayAgg[d].seconds >= STREAK_MIN_SECONDS || dayAgg[d].turns >= STREAK_MIN_TURNS)
+    .sort().reverse();
   let streak = 0;
   let checkDate = new Date();
-  for (const day of sessionDays) {
+  for (const day of qualifyingDays) {
     const check = checkDate.toISOString().slice(0, 10);
     if (day === check) {
       streak++;
@@ -5438,7 +5544,7 @@ function getSessionStats() {
   // Recent sessions
   const recent = records.slice(-10).reverse();
 
-  return { totalSessions, totalMinutes, streak, byLang, recent };
+  return { totalSessions, totalMinutes, totalSpokenMinutes, streak, byLang, recent };
 }
 
 // ── Progress Dashboard ──
@@ -5465,8 +5571,8 @@ function renderProgress() {
 
   // Stats cards
   html += '<div class="stats-grid">';
+  html += `<div class="stat-card"><div class="stat-value">${stats.totalSpokenMinutes}</div><div class="stat-label">Minutes Spoken</div></div>`;
   html += `<div class="stat-card"><div class="stat-value">${stats.totalSessions}</div><div class="stat-label">Sessions</div></div>`;
-  html += `<div class="stat-card"><div class="stat-value">${stats.totalMinutes}</div><div class="stat-label">Minutes</div></div>`;
   html += `<div class="stat-card"><div class="stat-value">${stats.streak}</div><div class="stat-label">Day Streak</div></div>`;
   html += '</div>';
 
