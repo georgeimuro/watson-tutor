@@ -4675,8 +4675,17 @@ async function startMic() {
       ws.send(JSON.stringify({
         realtimeInput: { mediaChunks: [{ mimeType: 'audio/pcm', data: arrayBufferToBase64(event.data.pcm) }] }
       }));
-      // Buffer audio for post-session review (all languages)
-      sessionAudioChunks.push(new Int16Array(event.data.pcm));
+      // (P1) Buffer raw PCM for post-session review ONLY when Opus isn't actively
+      // recording. Opus (MediaRecorder) is the primary review/download source; the
+      // raw-PCM buffer (~1.9 MB/min → ~57 MB/30 min) is just a WAV fallback, consumed
+      // by generateReview() and downloadSessionAudio() and only when Opus is absent.
+      // Keeping both in parallel wasted the PCM the whole session. If MediaRecorder
+      // construction threw (mediaRecorder === null, ~L4703) or it isn't actively
+      // recording, we MUST still buffer so the WAV fallback keeps yielding a review.
+      // Cheap state read, no allocation, on the per-frame mic hot path.
+      if (!mediaRecorder || mediaRecorder.state !== 'recording') {
+        sessionAudioChunks.push(new Int16Array(event.data.pcm));
+      }
     }
   };
   source.connect(workletNode);
@@ -4764,6 +4773,19 @@ let annotationQueue = [];
 let annotationRunning = false;
 
 function queueAnnotation(tutorText, turnBubbleId, lang, apiKey) {
+  // (P2) Coalesce idle annotation calls. Each is one gemini-2.5-flash request and the
+  // free tier is ~20 text-gen req/day, so a long session can blow the quota. Every
+  // measure here is mapping-safe: a turn's pronunciation/breakdown is keyed to its exact
+  // turnBubbleId, so we only ever SKIP a redundant call — never reassign a result to a
+  // different bubble. (True N-turn batching is deliberately NOT done — see the note in
+  // analyzeAndAnnotate: turns arrive one-at-a-time, so batching would force artificial
+  // delay and risk mis-mapping for no real gain.)
+  const text = (tutorText || '').trim();
+  // Skip turns too short to annotate usefully (same threshold analyzeAndAnnotate uses,
+  // but applied here so we don't even queue them or burn an idle cycle).
+  if (text.length < 3 || !turnBubbleId) return;
+  // De-dup: identical pending job for the same bubble already queued → drop this one.
+  if (annotationQueue.some(j => j.turnBubbleId === turnBubbleId && j.tutorText === tutorText)) return;
   annotationQueue.push({ tutorText, turnBubbleId, lang, apiKey });
   if (!annotationRunning) drainAnnotationQueue();
 }
@@ -4827,6 +4849,10 @@ async function endSession() {
   await stopMic();
   if (ws) { ws.close(); ws = null; }
   clearPlayback();
+  // (P2) Drop pending idle annotations — the user has left the conversation, so
+  // annotating now only burns the free-tier quota that the end-of-session review +
+  // SRS enrichment need. Any in-flight call finishes; the drain loop stops after it.
+  annotationQueue = [];
   reviewDownloaded = false;
 
   // Save session record for progress tracking
@@ -5185,6 +5211,7 @@ function goHome() {
     stopTimer(); stopMic();
     ws.close(); ws = null;
     clearPlayback();
+    annotationQueue = [];   // (P2) drop pending idle annotations on intentional leave
   }
   setConnStatus('off');
   document.getElementById('sessionScreen').classList.remove('active');
@@ -5575,7 +5602,14 @@ Tutor said: "${tutorText}"`;
 
     // Find the bubble by its turn ID (survives DOM changes)
     const bubble = document.querySelector(`[data-turn-id="${turnBubbleId}"]`);
-    if (annotation && bubble) {
+    // (P2) Idempotent append: never stack a 2nd annotation block on the same bubble.
+    // Consecutive tutor turns with no user turn between them merge into ONE bubble
+    // (addTranscript), so two jobs can target the same turnBubbleId; appending both
+    // stacks duplicate pronunciation/breakdown blocks. Annotate once. Vocab was already
+    // harvested above (addCheatWord dedupes by term), so a 2nd merged turn still feeds
+    // the cheat sheet — only the redundant DOM block is skipped.
+    if (annotation && bubble && !bubble.dataset.annotated) {
+      bubble.dataset.annotated = '1';
       bubble.innerHTML = bubble.innerHTML + annotation;
 
       // Scroll to show the annotation
