@@ -938,6 +938,82 @@ async function main() {
       assert(!/corr9\b/.test(prompt), 'cap not enforced — the oldest of 10 leaked into the re-test list');
     });
 
+    // ════════════════════════════════════════════════════════════════════════
+    // MOBILE VIEWPORT (390×844, iPhone-12-class). Per major screen assert:
+    //   (a) no horizontal overflow  (b) every visible tap target ≥44px
+    //   (c) 0 console / page errors
+    // (a)+(c) already pass on master (prior ux work) → immediate regression guards.
+    // (b) is the mobile lanes' work — RED until tutor-mobile-{session,review,debrief}
+    // land — so the suite count grows and any future mobile regression is caught.
+    group('Mobile viewport (390×844) — overflow / tap targets / errors');
+    const MOBILE = { width: 390, height: 844 };
+    const seedMobileHome = () => {
+      localStorage.setItem('watson_native_lang', 'en');
+      localStorage.setItem('watson_selected_langs', JSON.stringify(['es', 'ja']));
+      localStorage.setItem('watson_learning_profile', JSON.stringify({ spanish: { currentLevel: 'resident', currentUnit: 0 } }));
+      localStorage.setItem('watson_srs_cards', JSON.stringify([
+        { word: 'hola', lang: 'spanish', meaning: 'hello', context: 'Hola, ¿qué tal amigo?',
+          stability: 2, difficulty: 5, due: '2020-01-01', reps: 1, lapses: 0 }
+      ]));
+    };
+    // In-page measurement: horizontal overflow + sub-44px visible tap targets.
+    // Exempts the brand logo and WCAG-2.5.5-exempt inline text links.
+    const MOBILE_MEASURE = () => {
+      const overflow = document.documentElement.scrollWidth - window.innerWidth;
+      const sel = 'button, [role="button"], a[href], .onboard-item, .tab-bar-item, .mode-switch, select';
+      const violators = [];
+      for (const el of document.querySelectorAll(sel)) {
+        if (el.classList.contains('logo') || el.closest('.logo')) continue;            // brand mark
+        if (el.tagName === 'A' && getComputedStyle(el).display === 'inline') continue; // inline text link
+        if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        if (r.width < 44 || r.height < 44) {
+          const id = el.id ? '#' + el.id : '.' + ((el.className && el.className.toString) ? el.className.toString().split(' ')[0] : el.tagName);
+          violators.push(`${id} ${Math.round(r.width)}×${Math.round(r.height)}`);
+        }
+      }
+      return { overflow, violators };
+    };
+    async function mobileScreen(prep, { seed = true } = {}) {
+      const context = await browser.newContext({ viewport: MOBILE });
+      if (seed) await context.addInitScript(seedMobileHome);
+      const page = await context.newPage();
+      const cons = [], perr = [];
+      page.on('console', m => { if (m.type() === 'error') cons.push(m.text()); });
+      page.on('pageerror', e => perr.push(String(e.message || e)));
+      await page.goto(BASE(port), { waitUntil: 'load' });
+      await page.waitForTimeout(700);
+      if (prep) await page.evaluate(prep);
+      await page.waitForTimeout(300);
+      const m = await page.evaluate(MOBILE_MEASURE);
+      await context.close();
+      return { ...m, cons, perr };
+    }
+    // Each major screen: a prep snippet that brings it on-screen at 390px. Landing
+    // runs UNSEEDED (fresh → onboarding); the rest seed a returning user first.
+    const SCREENS = [
+      ['landing/onboarding', null, { seed: false }],
+      ['home (setup)', null, {}],
+      ['settings modal', `openSettings();`, {}],
+      ['live session', `document.querySelectorAll('.onboard-screen,.review-screen,#setupScreen,#progressScreen,#reviewCardsScreen').forEach(e=>e.classList&&e.classList.remove('active'));document.getElementById('setupScreen').style.display='none';document.getElementById('sessionScreen').classList.add('active');`, {}],
+      ['review cards (SRS)', `window.showSrsReview();`, {}],
+      ['session debrief', `document.getElementById('setupScreen').style.display='none';document.getElementById('reviewScreen').classList.add('active');document.getElementById('reviewBody').innerHTML='<h2>Debrief</h2><p>'+'palabra '.repeat(80)+'</p>';`, {}],
+      ['progress', `if(window.showProgress)window.showProgress();`, {}],
+    ];
+    for (const [name, prep, opts] of SCREENS) {
+      await test(`mobile ${name}: no horizontal overflow + 0 console/page errors`, async () => {
+        const r = await mobileScreen(prep, opts);
+        assert(r.overflow <= 1, `horizontal overflow at 390px: ${r.overflow}px (scrollWidth exceeds viewport)`);
+        assert(r.cons.length === 0 && r.perr.length === 0,
+          `errors at 390px — console: ${JSON.stringify(r.cons)} page: ${JSON.stringify(r.perr)}`);
+      });
+      await test(`mobile ${name}: all visible tap targets ≥44px`, async () => {
+        const r = await mobileScreen(prep, opts);
+        assert(r.violators.length === 0, `sub-44px tap targets: ${r.violators.join(', ')}`);
+      });
+    }
+
     await acc.context.close();
     await fresh.context.close();
     await home.context.close();
