@@ -1,0 +1,3 @@
+# Generated test artifacts — reproducible by running make_cards.py, so not tracked.
+out/
+media/
