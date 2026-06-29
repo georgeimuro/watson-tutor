@@ -5075,6 +5075,12 @@ function finishOnboarding() {
   document.getElementById('setupScreen').style.display = '';
   rebuildHomeScreen();
   refreshHomeScreen();
+  // (fix) Mirror the canonical home-landing (goHome): a brand-new user finishing onboarding
+  // must get the bottom nav. showTabBar() sets .visible; the CSS shows the bar ONLY ≤900px
+  // (desktop stays bar-free per the vfix dedup), and we're on the home screen — no live
+  // session. Without this the tab bar was missing on mobile until the next reload.
+  showTabBar();
+  updateTabBarBadge();
 }
 
 function rebuildHomeScreen() {

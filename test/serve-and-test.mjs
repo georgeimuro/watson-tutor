@@ -1236,6 +1236,51 @@ async function main() {
     }
 
     // ════════════════════════════════════════════════════════════════════════
+    // Onboarding completion must hand a brand-new MOBILE user the bottom nav.
+    // finishOnboarding() lands on the home screen but used to skip showTabBar(), so
+    // the tab bar was missing until the NEXT reload — a first-run home with no nav
+    // reads broken. NEGATIVE CONTROL: this FAILS on the pre-fix build (post-onboard
+    // #tabBar is display:none) and PASSES once finishOnboarding() calls showTabBar()
+    // (CSS still gates it to ≤900px, so desktop stays bar-free). Also re-checks that
+    // the :has() onboarding chrome gate RELEASES on completion.
+    group('Onboarding completion — mobile nav appears without reload (delta fix)');
+    await test('finishOnboarding shows the bottom tab bar at 390px (no reload) + releases the chrome gate', async () => {
+      const context = await browser.newContext({ viewport: MOBILE });   // unseeded → fresh onboarding
+      const page = await context.newPage();
+      await page.goto(BASE(port), { waitUntil: 'load' });
+      await page.waitForTimeout(600);
+      // During onboarding: native picker is active AND the header chrome is gated OFF.
+      const start = await page.evaluate(() => ({
+        nativeActive: document.getElementById('onboardNative').classList.contains('active'),
+        chromeHidden: getComputedStyle(document.querySelector('.header-right')).display === 'none',
+        tabHidden: getComputedStyle(document.getElementById('tabBar')).display === 'none',
+      }));
+      assert(start.nativeActive, 'fresh load did not open the native-language onboarding screen');
+      assert(start.chromeHidden, 'header chrome was NOT gated off during onboarding (:has gate broken)');
+      assert(start.tabHidden, 'tab bar showed during onboarding (should be hidden until completion)');
+      // Drive the real flow: pick native → pick a language → Continue (= finishOnboarding()).
+      await page.click('#nativeLangList .onboard-item');
+      await page.waitForTimeout(500);                 // pickNativeLang advances to the pick screen (300ms timer)
+      await page.click('#pickLangList .onboard-item'); // selects a language → enables Continue
+      await page.waitForTimeout(150);
+      await page.click('#onboardContinue');            // finishOnboarding(); disabled until a language is picked
+      await page.waitForTimeout(250);                  // NO reload
+      const after = await page.evaluate(() => ({
+        tabDisplay: getComputedStyle(document.getElementById('tabBar')).display,
+        tabVisibleClass: document.getElementById('tabBar').classList.contains('visible'),
+        onboardingActive: !!document.querySelector('.onboard-screen.active'),
+        chromeBack: getComputedStyle(document.querySelector('.header-right')).display !== 'none',
+        caseBoardBack: getComputedStyle(document.getElementById('caseBoard')).display !== 'none',
+      }));
+      await context.close();
+      assert(after.onboardingActive === false, 'an .onboard-screen is still .active after finishOnboarding');
+      eq(after.tabDisplay, 'flex', 'mobile bottom tab bar is not displayed right after onboarding — finishOnboarding() must call showTabBar() (no reload)');
+      assert(after.tabVisibleClass, 'tab bar lacks the .visible class after finishOnboarding');
+      assert(after.chromeBack, 'header chrome did not return after onboarding (:has gate did not release)');
+      assert(after.caseBoardBack, 'Case Board did not return after onboarding (:has gate did not release)');
+    });
+
+    // ════════════════════════════════════════════════════════════════════════
     // MOTION JANK — generalize the "appears DELAYED then ABRUPT" pop-in class. For
     // each transition/entry, sample the target's computed opacity/transform EVERY
     // animation frame for ~700ms after the trigger and assert it actually EASES IN:
