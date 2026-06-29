@@ -1039,6 +1039,30 @@ async function main() {
         `seeded Stats did not render real stats: "${fnSeed.progressBody.text.slice(0, 40)}"`);
     });
 
+    // Multi-language learner: the Case Board must represent EVERY active language, not
+    // silently drop one. (bravo's visual-QA find: focus areas were collected spanish-
+    // first then slice(0,4) → an es+ja learner saw 4 spanish, ZERO japanese. Round-robin
+    // fix.) Generalizes that into a machine check so a dropped language can't ship again.
+    await test('Case Board represents every active language (es+ja both present)', async () => {
+      const txt = await acc.page.evaluate(() => {
+        const today = new Date().toISOString();
+        localStorage.setItem('watson_native_lang', 'en');
+        localStorage.setItem('watson_selected_langs', JSON.stringify(['es', 'ja']));
+        localStorage.setItem('watson_sessions', JSON.stringify([
+          { language: 'spanish', date: today, duration_seconds: 600, student_turns: 8, student_seconds: 200 },
+          { language: 'japanese', date: today, duration_seconds: 600, student_turns: 8, student_seconds: 200 },
+        ]));
+        if (window.rebuildHomeScreen) window.rebuildHomeScreen();
+        if (window.refreshHomeScreen) window.refreshHomeScreen();
+        else if (window.updateCaseBoard) window.updateCaseBoard();
+        const el = document.getElementById('caseBoardContent');
+        return el ? el.textContent : '';
+      });
+      assert(/🇪🇸/.test(txt), `Spanish focus areas missing from the Case Board: "${txt.slice(0, 60)}"`);
+      assert(/🇯🇵/.test(txt),
+        `Japanese focus areas missing — a learner's language was silently dropped from the Case Board (slice-first-lang bug): "${txt.slice(0, 80)}"`);
+    });
+
     // ════════════════════════════════════════════════════════════════════════
     // MOBILE VIEWPORT (390×844, iPhone-12-class). Per major screen assert:
     //   (a) no horizontal overflow  (b) every visible tap target ≥44px
