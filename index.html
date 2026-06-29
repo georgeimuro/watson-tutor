@@ -1409,8 +1409,13 @@
   }
 
   .btn-primary:disabled {
+    /* (vfix HIGH) the fadeUp entrance has fill-mode:both → its `to{opacity:1}` outranked this
+       0.3 and the disabled Continue/primary looked tappable but was a dead no-op. Cancel the
+       animation so the dim wins, and make it truly non-interactive even mid/post-animation. */
+    animation: none;
     opacity: 0.3;
     cursor: not-allowed;
+    pointer-events: none;
     transform: none;
     box-shadow: none;
   }
@@ -1829,6 +1834,15 @@
   .topic-chip:hover { border-color: var(--brass); color: var(--cream); }
   .topic-chip.selected { border-color: var(--amber); color: var(--amber); background: var(--amber-soft); }
 
+  /* (vfix) First-run chrome leak: during onboarding there's no data yet, so hide the Case Board
+     sidebar + the header's right-side chrome (search/menu/progress/streak/settings). They come
+     back the moment onboarding completes (the active .onboard-screen loses .active). No JS. */
+  body:has(.onboard-screen.active) .case-board,
+  body:has(.onboard-screen.active) .case-board-backdrop,
+  body:has(.onboard-screen.active) .header-right {
+    display: none !important;
+  }
+
   /* ── Onboarding Screens ── */
   .onboard-screen {
     flex: 1;
@@ -2005,7 +2019,9 @@
     justify-content: space-around;
     align-items: center;
   }
-  .tab-bar.visible { display: flex; }
+  /* (vfix) Show ONLY on phones/tablets ≤900px — the @media(max-width:900px) rule below adds it.
+     The base `.tab-bar.visible{display:flex}` used to be width-agnostic, leaking a redundant
+     bottom bar onto ≥900px desktop where the header + Case Board sidebar already cover nav. */
   .tab-bar-item {
     display: flex;
     flex-direction: column;
@@ -2303,6 +2319,7 @@
     color: var(--text3);
   }
   .cheat-btn svg, .end-btn svg { width: 20px; height: 20px; display: block; }
+  .case-board-mobile-toggle svg { width: 20px; height: 20px; display: block; }  /* on-brand magnifier (was 🔍 emoji) */
   .mic-btn svg { width: 28px; height: 28px; display: block; }
 
   /* Pocket watch timer */
@@ -3930,7 +3947,7 @@
 <div class="header">
   <div class="logo" onclick="goHome()" style="cursor:pointer;">Watson <span>Tutor</span></div>
   <div class="header-right">
-    <button class="case-board-mobile-toggle" id="cbMobileToggle" onclick="toggleCaseBoardMobile()" aria-label="Toggle case board" title="Case board">&#128270;</button>
+    <button class="case-board-mobile-toggle" id="cbMobileToggle" onclick="toggleCaseBoardMobile()" aria-label="Toggle case board" title="Case board"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><line x1="15.6" y1="15.6" x2="21" y2="21"/></svg></button>
     <button class="nav-btn" onclick="showProgress()">Progress</button>
     <div class="streak-badge cold" id="streakBadge">
       <svg viewBox="0 0 24 24" class="flame-svg" width="20" height="20">
