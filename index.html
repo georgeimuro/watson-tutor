@@ -7067,11 +7067,26 @@ function updateCaseBoard() {
 
   const sessionsByLang = records.reduce((acc, r) => { (acc[r.language] = acc[r.language] || []).push(r); return acc; }, {});
 
+  // Round-robin focus areas across EVERY active language so a multi-language
+  // learner sees each language represented. (Was: collect spanish's areas first,
+  // then japanese's, then slice(0,4) — which showed 4 spanish and ZERO japanese.
+  // bravo VISUAL-QA P2-B.) Cap keeps the sidebar tight while guaranteeing at
+  // least one area per active language (cap grows with language count).
+  const activeLangs = Object.keys(sessionsByLang);
+  const FOCUS_CAP = Math.max(4, activeLangs.length);
+  const focusQueues = activeLangs.map(lang => ({
+    flag: langFlags[lang],
+    label: lang.charAt(0).toUpperCase() + lang.slice(1),
+    areas: (focusByLang[lang] || []).slice(),
+  }));
   const focusAreas = [];
-  for (const lang of Object.keys(sessionsByLang)) {
-    const label = lang.charAt(0).toUpperCase() + lang.slice(1);
-    for (const area of (focusByLang[lang] || [])) {
-      focusAreas.push({ name: area, flag: langFlags[lang], label });
+  let focusAdded = true;
+  while (focusAdded && focusAreas.length < FOCUS_CAP) {
+    focusAdded = false;
+    for (const q of focusQueues) {
+      if (q.areas.length === 0 || focusAreas.length >= FOCUS_CAP) continue;
+      focusAreas.push({ name: q.areas.shift(), flag: q.flag, label: q.label });
+      focusAdded = true;
     }
   }
 
@@ -7079,7 +7094,7 @@ function updateCaseBoard() {
   if (focusAreas.length > 0) {
     html += '<div class="cb-section-title">&#128270; Focus Areas</div>';
     html += '<div class="cb-section-note">Common challenges for learners &mdash; general practice areas, not yet diagnosed from your own sessions.</div>';
-    for (const c of focusAreas.slice(0, 4)) {
+    for (const c of focusAreas) {
       html += `<div class="cb-case focus">
         <span class="case-lang">${c.flag}</span>
         <div class="case-name">${c.name}</div>
