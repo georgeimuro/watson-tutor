@@ -1,0 +1,80 @@
+# Watson Tutor learning-science experiment — single source of run parameters.
+# Milestone 1 slice (brief §13): Spanish, two content bands, V0 (placebo) vs V1
+# (comprehensible input), 8 seeds, 6 sessions + pre/immediate/delayed/transfer.
+# Everything runs offline (MockTutor) until :9000 + Gemini quota are available.
+
+language: spanish
+tier: beginner            # lessons.json tier: "beginner" | "heritage"
+lessons_path: ../lessons.json
+
+# Each cohort is initialized one CEFR rung below the content it is taught, so the
+# taught KCs are genuine unlearned headroom at pre-test (clean gain measurement).
+# This is the brief's `cefr_levels: [A1, A2]` made explicit: content bands A1+ / A2.
+cohorts:
+  - {content_level: "A1+", init_level: "A1"}
+  - {content_level: "A2",  init_level: "A1+"}
+
+l1: english               # drives the interlanguage error repertoire
+
+# Independent variable. Offline (MockTutor) runs are free + instant, so the slice
+# runs the full ladder: V0 placebo, V1 comprehensible input, V2 spacing, V3
+# feedback, V4 full stack. (The minimal brief-§13 slice is just [V0, V1].)
+tutor_variants: [V0, V4]   # live-run: sharpest contrast (placebo vs full stack) to fit free Gemini budget
+
+# SAME seeds across every variant (paired design, brief §9.1). Fixed before running.
+seeds: [101, 202, 303, 404, 505, 606, 707, 808]   # 8 seeds × 2 cohorts × 2 variants × 6 sess ≈ 192 Gemini calls
+
+sessions_per_run: 6
+session_gap_days: [1, 3]  # spacing schedule (cycled)
+delayed_gap_days: 10      # un-taught retention gap
+
+# Assessment bank (held-out; near tests accessibility, far tests consolidation).
+# More items per KC → lower Monte-Carlo noise in the near/far scores.
+assessment:
+  near_per_kc: 3
+  far_per_kc: 3
+
+# Frozen state-machine params (identical across variants; brief §9.3).
+state_params:
+  p_T: 0.35
+  p_S: 0.10
+  p_G: 0.20
+  p_L0_known: 0.85
+  p_L0_unknown: 0.02
+  h_min: 0.5
+  h_base: 0.5
+  theta_c: 0.6
+  theta_i: 0.8
+  h_max: 120.0
+  target_comprehensibility: 0.95
+  spacing_gain: 2.0
+  h_transfer_min: 2.0
+  h_transfer_full: 20.0
+
+# Endpoints. Renderer/tutor are only needed for live (non-mock) runs.
+endpoints:
+  student_renderer: http://localhost:9000/v1   # Qwen3.6 — must be UP for live runs
+  student_model: qwen36-cached                  # llama-swap lane name (model="local" 400s; this routes)
+  judge: http://localhost:8013/v1               # Gemma-4 cross-family (already up)
+
+tutor:
+  mode: gemini               # "mock" (offline, deterministic) | "gemini" (live, REAL Gemini Flash teacher)
+  model: gemini-2.5-flash    # CONFIRMED working on the key (gemini-3-flash 404s; 3.5-flash also avail)
+  free_tier_only: true       # NO paid Flash — hard constraint (brief §10)
+  key_pool_file: keys.txt    # one free-account API key per line (git-ignored)
+  measured_rpd_file: budget.json
+  max_output_tokens: 1024    # headroom so thinking + JSON both fit (no truncation)
+  thinking_budget: 512       # let the tutor reason a little before its move (verified:
+                             # ~321 thinking tok, JSON still clean). HELD FIXED across
+                             # all variants — a decoding param, not the IV. 0=off, -1=dynamic.
+  cache_tutor_calls: true
+  min_call_interval_s: 7     # pace under free-tier ~10 RPM so a per-MINUTE 429 isn't misread
+                             # as daily exhaustion; only a per-DAY 429 stops the run (keypool).
+  local_rpd_cap: 250         # local budget ceiling = published free-tier RPD; the REAL Google
+                             # 429 (unknown daily ceiling) is the arbiter, not this local cap.
+
+run:
+  render_students: true      # render REAL Qwen students via :9000 if up; auto-falls back to state-only if down
+  checkpoint_every_learner: true
+  resume: true
+  out_dir: runs

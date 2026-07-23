@@ -1,0 +1,14 @@
+# secrets — free-account API keys (multi-account rotation is Sherloque-gated, §10c)
+keys.txt
+# measured quota ceiling (machine-specific, per-key)
+budget.json
+# python env + caches
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# run outputs (regenerable); keep the dir
+runs/*/learners.jsonl
+runs/*/report.html
+runs/*/report.md
+runs/*/manifest.json

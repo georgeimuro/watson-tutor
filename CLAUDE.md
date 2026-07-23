@@ -17,6 +17,50 @@ API key is excluded from that sync.
 
 ---
 
+## Working with Claude Fable 5 (`claude-fable-5`)
+
+**Route deliberately — Fable costs 2× Opus 4.8 ($10 in / $50 out per 1M tokens).** Treat it as a
+BUILD tool (hard, well-specified, long-horizon coding/refactor/debug), not a default hammer and not
+a runtime. Never point an always-on or biology/life-science workload at it: $50/1M output is
+untenable for a per-turn app, and its safety classifiers false-positive on benign biology + cyber
+content (returns `stop_reason: "refusal"`). Concretely — build Watson Tutor WITH Fable; run the
+tutor itself on Gemini Live / local.
+
+**Effort is the primary control; thinking is always-on (no thinking budget, omit the param).**
+Default `high`. Reserve `xhigh` for the hardest capability-sensitive work — it's token-hungry and
+often *worse* (Theo: "xhigh is token-hungry, max is a furnace with worse output"). low/medium still
+beat older models' xhigh; use `low` for subagents and routine edits.
+
+**Orchestrator pattern (the cost lever):** let Fable orchestrate and hand token-hungry grunt work
+(bulk file reads, codebase analysis, computer-use) to the **local Qwen3.6 on :9000**, which reports
+back. Fable's tokens are precious; the local tier is free.
+
+**Prompt SHORTER, not longer** — prescriptive prompts/skills written for weaker models degrade
+Fable's output. State the goal + constraints; delete step-by-step scaffolding. Don't tell it to
+echo/reproduce its reasoning in the response (triggers a reasoning-extraction refusal → silent
+fallback to Opus). For UI work, hand it the exact spec (hex/type) — it defaults to a persistent
+cream/serif house style and will drift off a locked palette otherwise.
+
+Drop these verbatim into system prompts as needed:
+
+- **Anti-overplanning:** "When you have enough information to act, act. Do not re-derive facts
+  already established, re-litigate a decision already made, or narrate options you won't pursue. If
+  weighing a choice, give a recommendation, not a survey. This does not apply to thinking blocks."
+- **No tidying at high effort:** "Don't add features, refactor, or introduce abstractions beyond
+  what the task requires. Do the simplest thing that works well. Don't add error handling for
+  scenarios that cannot happen; only validate at system boundaries. Don't use backwards-compat
+  shims when you can just change the code."
+- **Grounded progress (long runs):** "Before reporting progress, audit each claim against a tool
+  result from this session. If tests fail, say so with the output; if a step was skipped, say that;
+  when something is done and verified, state it plainly without hedging."
+- **Checkpoint / when to pause:** "Pause for the user only when the work genuinely requires them: a
+  destructive or irreversible action, a real scope change, or input only they can provide."
+- **Memory file:** "Store one lesson per file with a one-line summary at the top. Record
+  corrections and confirmed approaches alike, including why they mattered. Don't save what the repo
+  already records; update an existing note rather than duplicating; delete notes that turn out wrong."
+
+---
+
 ## How It Actually Works
 
 The real pipeline, end to end:
